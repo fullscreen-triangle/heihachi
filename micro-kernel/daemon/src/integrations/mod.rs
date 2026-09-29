@@ -13,4 +13,5 @@ pub mod analysis;
 pub mod clap_host;
 pub mod fl;
 pub mod fl_control;
+pub mod loudness;
 pub mod ollama;

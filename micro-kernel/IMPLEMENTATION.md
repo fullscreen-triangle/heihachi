@@ -77,6 +77,31 @@ spectrum.low_ratio          0.806       floor 0.00049   (one bin of the band)
 stereo.correlation          1.000       floor 0.00389   (1/sqrt(n))
 ```
 
+**Programme loudness** is measured to ITU-R BS.1770-4, because picture is
+delivered in those units and no others (`integrations/loudness.rs`):
+
+```
+loudness.integrated        LUFS   gated (absolute -70, relative -10)
+loudness.momentary_max     LUFS   highest 400 ms block
+loudness.short_term_max    LUFS   highest 3 s window
+loudness.range             LU     EBU Tech 3342 (P95 - P10, gate -20)
+loudness.true_peak         dBTP   4x oversampled below 96 kHz
+```
+
+The level floors are the quantisation step evaluated near each level. The
+true-peak floor is the oversampler's worst-case under-read, `-20 log10
+cos(pi/2L)` -- 0.688 dB at 4x -- which is what an honest dBTP figure is
+resolved to. Verified against EBU Tech 3341 cases 1-3 and Tech 3342 case 1,
+and against ffmpeg's `ebur128` on the Sprech Funk master (-6.5 LUFS, 5.3 LU,
++2.1 dBTP from both).
+
+Mono is metered as BS.1770 specifies, one channel at weight 1.0, so a mono
+narration file reads 3 LU below the same read placed dual-mono in a stereo
+mix.
+
+Analysis streams the file in two passes rather than loading it, so an
+hour-long episode mix is measured in constant memory.
+
 **What is parsed from `.flp`**: the outer event stream — plugin names,
 channel names, tempo. The format is undocumented; anything unrecognised is
 skipped rather than guessed at, and an unreadable project yields a note

@@ -10,6 +10,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::loudness;
+
 /// One measured quantity, with the resolution at which it was obtained.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Measurement {
@@ -81,6 +83,12 @@ pub fn write_and_measure(samples: &[f32], sample_rate: u32, channels: u16) -> Au
 ///
 /// Only WAV is decoded here. Other formats yield a summary carrying a note,
 /// which is a legal value: the rung ran and drew no measurements.
+///
+/// The file is streamed twice rather than held in memory. An episode mix
+/// runs an hour, which is several gigabytes as `f64`; streaming keeps the
+/// cost constant in the length of the render. The second pass exists only
+/// because the sounding gate is set relative to a peak the first pass has
+/// to find.
 pub fn analyse(path: &Path) -> AudioSummary {
     let ext = path
         .extension()
@@ -100,21 +108,20 @@ pub fn analyse(path: &Path) -> AudioSummary {
         };
     }
 
-    let reader = match hound::WavReader::open(path) {
-        Ok(r) => r,
-        Err(e) => {
-            return AudioSummary {
-                sample_rate: 0,
-                channels: 0,
-                frames: 0,
-                duration_seconds: 0.0,
-                measurements: Vec::new(),
-                note: Some(format!("render unreadable: {e}")),
-            }
-        }
+    let unreadable = |e: hound::Error| AudioSummary {
+        sample_rate: 0,
+        channels: 0,
+        frames: 0,
+        duration_seconds: 0.0,
+        measurements: Vec::new(),
+        note: Some(format!("render unreadable: {e}")),
     };
 
-    let spec = reader.spec();
+    let (spec, declared_frames) = match hound::WavReader::open(path) {
+        Ok(r) => (r.spec(), r.duration() as usize),
+        Err(e) => return unreadable(e),
+    };
+    let channels = spec.channels.max(1) as usize;
     let bits = spec.bits_per_sample.max(1);
     // the level floor is the quantisation step of the source format
     let level_floor = match spec.sample_format {
@@ -122,23 +129,28 @@ pub fn analyse(path: &Path) -> AudioSummary {
         hound::SampleFormat::Int => 1.0 / (1i64 << (bits - 1)) as f64,
     };
 
-    let samples: Vec<f64> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .into_samples::<f32>()
-            .filter_map(Result::ok)
-            .map(f64::from)
-            .collect(),
-        hound::SampleFormat::Int => {
-            let scale = (1i64 << (bits - 1)) as f64;
-            reader
-                .into_samples::<i32>()
-                .filter_map(Result::ok)
-                .map(|s| f64::from(s) / scale)
-                .collect()
+    // Pass 1: everything that needs only one look at each frame.
+    let mut frames = 0usize;
+    let mut peak = 0.0_f64;
+    let mut sum_sq = 0.0_f64;
+    let mut stereo = StereoSums::default();
+    let mut spectrum = SpectrumAcc::new(declared_frames);
+    let mut meter = loudness::Meter::new(spec.sample_rate, channels);
+    if let Err(e) = for_each_frame(path, channels, |frame| {
+        let mono = frame.iter().sum::<f64>() / channels as f64;
+        peak = peak.max(mono.abs());
+        sum_sq += mono * mono;
+        if channels == 2 {
+            stereo.push(frame[0], frame[1]);
         }
-    };
+        spectrum.push(frames, mono);
+        meter.push(frame);
+        frames += 1;
+    }) {
+        return unreadable(e);
+    }
 
-    if samples.is_empty() {
+    if frames == 0 {
         return AudioSummary {
             sample_rate: spec.sample_rate,
             channels: spec.channels,
@@ -149,33 +161,36 @@ pub fn analyse(path: &Path) -> AudioSummary {
         };
     }
 
-    let channels = spec.channels.max(1) as usize;
-    let frames = samples.len() / channels;
-    let mono: Vec<f64> = samples
-        .chunks(channels)
-        .map(|f| f.iter().sum::<f64>() / channels as f64)
-        .collect();
-
-    let mut measurements = Vec::new();
-
-    // Peak and RMS, at the format's quantisation step.
+    // Pass 2: RMS over the sounding part of the file, not the whole of it.
     //
-    // RMS is taken over the sounding part of the file, not the whole of it.
     // A stem is silent wherever it has not entered the arrangement, and
     // averaging that silence in reports a level the material never has --
     // which would make crest factor meaningless for exactly the files a
-    // remix is built from. `sounding_frames` records how much was measured.
-    let peak = mono.iter().fold(0.0_f64, |a, s| a.max(s.abs()));
+    // remix is built from. `level.sounding` records how much was measured.
     let gate = (peak * 1e-4).max(level_floor);
-    let sounding: Vec<f64> = mono.iter().copied().filter(|s| s.abs() > gate).collect();
-    let measured = if sounding.is_empty() { &mono } else { &sounding };
-    let rms = (measured.iter().map(|s| s * s).sum::<f64>() / measured.len() as f64)
-        .sqrt();
-    let db = |x: f64| if x > 0.0 { 20.0 * x.log10() } else { -144.0 };
-    // a floor in dB at the quantisation step, evaluated near the signal
-    let level_floor_db = (20.0 * (1.0 + level_floor / peak.max(level_floor)).log10())
-        .max(1e-4);
+    let (mut sounding_sq, mut sounding) = (0.0_f64, 0usize);
+    let _ = for_each_frame(path, channels, |frame| {
+        let mono = frame.iter().sum::<f64>() / channels as f64;
+        if mono.abs() > gate {
+            sounding_sq += mono * mono;
+            sounding += 1;
+        }
+    });
+    let (measured_sq, measured) = if sounding == 0 {
+        (sum_sq, frames)
+    } else {
+        (sounding_sq, sounding)
+    };
+    let rms = (measured_sq / measured as f64).sqrt();
 
+    let db = |x: f64| if x > 0.0 { 20.0 * x.log10() } else { -144.0 };
+    // a floor in dB at the quantisation step, evaluated near a level
+    let floor_near = |linear: f64| {
+        (20.0 * (1.0 + level_floor / linear.max(level_floor)).log10()).max(1e-4)
+    };
+    let level_floor_db = floor_near(peak);
+
+    let mut measurements = Vec::new();
     measurements.push(Measurement {
         channel: "level.peak".into(),
         value: db(peak),
@@ -201,48 +216,83 @@ pub fn analyse(path: &Path) -> AudioSummary {
     // comparing its level against a stem that plays throughout.
     measurements.push(Measurement {
         channel: "level.sounding".into(),
-        value: measured.len() as f64 / mono.len().max(1) as f64,
-        floor: 1.0 / mono.len().max(1) as f64,
+        value: measured as f64 / frames as f64,
+        floor: 1.0 / frames as f64,
         unit: "".into(),
     });
 
     // spectral centroid, at the bin width of the analysis window
-    if mono.len() >= WINDOW {
-        let bin_width = spec.sample_rate as f64 / WINDOW as f64;
-        if let Some(centroid) = spectral_centroid(&mono, spec.sample_rate) {
-            measurements.push(Measurement {
-                channel: "spectrum.centroid".into(),
-                value: centroid,
-                floor: bin_width,
-                unit: "Hz".into(),
-            });
-        }
-        if let Some(ratio) = low_band_ratio(&mono, spec.sample_rate) {
-            measurements.push(Measurement {
-                channel: "spectrum.low_ratio".into(),
-                value: ratio,
-                // one bin out of the summed band, as a proportion
-                floor: 1.0 / (WINDOW as f64 / 2.0),
-                unit: "".into(),
-            });
+    if frames >= WINDOW {
+        if let Some(spec_avg) = spectrum.finish() {
+            let bin_width = spec.sample_rate as f64 / WINDOW as f64;
+            if let Some(centroid) = spectral_centroid(&spec_avg, spec.sample_rate) {
+                measurements.push(Measurement {
+                    channel: "spectrum.centroid".into(),
+                    value: centroid,
+                    floor: bin_width,
+                    unit: "Hz".into(),
+                });
+            }
+            if let Some(ratio) = low_band_ratio(&spec_avg, spec.sample_rate) {
+                measurements.push(Measurement {
+                    channel: "spectrum.low_ratio".into(),
+                    value: ratio,
+                    // one bin out of the summed band, as a proportion
+                    floor: 1.0 / (WINDOW as f64 / 2.0),
+                    unit: "".into(),
+                });
+            }
         }
     }
 
     // stereo width, when there are two channels to compare
     if channels == 2 {
-        let (mut l, mut r) = (Vec::new(), Vec::new());
-        for f in samples.chunks(2) {
-            l.push(f[0]);
-            r.push(f.get(1).copied().unwrap_or(0.0));
-        }
-        if let Some(corr) = correlation(&l, &r) {
+        if let Some(corr) = stereo.correlation() {
             measurements.push(Measurement {
                 channel: "stereo.correlation".into(),
                 value: corr,
-                floor: 1.0 / (mono.len() as f64).sqrt(),
+                floor: 1.0 / (frames as f64).sqrt(),
                 unit: "".into(),
             });
         }
+    }
+
+    // Programme loudness, the units picture is delivered in. Each level's
+    // floor is the quantisation step evaluated near that level; the true
+    // peak's floor is the larger of that and the oversampler's worst-case
+    // under-read, which dominates by three orders of magnitude.
+    let lr = meter.finish();
+    let lu = |level: f64| floor_near(10f64.powf(level / 20.0));
+    for (channel, level) in [
+        ("loudness.integrated", lr.integrated),
+        ("loudness.momentary_max", lr.momentary_max),
+        ("loudness.short_term_max", lr.short_term_max),
+    ] {
+        if let Some(level) = level {
+            measurements.push(Measurement {
+                channel: channel.into(),
+                value: level,
+                floor: lu(level),
+                unit: "LUFS".into(),
+            });
+        }
+    }
+    if let (Some(range), Some(low)) = (lr.range, lr.range_low) {
+        measurements.push(Measurement {
+            channel: "loudness.range".into(),
+            value: range,
+            // two levels differenced, at the quieter one's resolution
+            floor: 2.0 * lu(low),
+            unit: "LU".into(),
+        });
+    }
+    if lr.true_peak > 0.0 {
+        measurements.push(Measurement {
+            channel: "loudness.true_peak".into(),
+            value: db(lr.true_peak),
+            floor: lr.true_peak_under_read_db().max(floor_near(lr.true_peak)),
+            unit: "dBTP".into(),
+        });
     }
 
     AudioSummary {
@@ -255,61 +305,117 @@ pub fn analyse(path: &Path) -> AudioSummary {
     }
 }
 
+/// Decode a WAV once, handing each complete interleaved frame to `f` as
+/// `f64` in [-1, 1]. A trailing partial frame is dropped.
+fn for_each_frame(
+    path: &Path,
+    channels: usize,
+    mut f: impl FnMut(&[f64]),
+) -> Result<(), hound::Error> {
+    let reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    let mut frame = Vec::with_capacity(channels);
+    let mut take = |s: f64| {
+        frame.push(s);
+        if frame.len() == channels {
+            f(&frame);
+            frame.clear();
+        }
+    };
+    match spec.sample_format {
+        hound::SampleFormat::Float => {
+            for s in reader.into_samples::<f32>().filter_map(Result::ok) {
+                take(f64::from(s));
+            }
+        }
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample.max(1) - 1)) as f64;
+            for s in reader.into_samples::<i32>().filter_map(Result::ok) {
+                take(f64::from(s) / scale);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn hann(n: usize, len: usize) -> f64 {
     let x = std::f64::consts::PI * n as f64 / (len - 1) as f64;
     x.sin().powi(2)
 }
 
-/// Average magnitude spectrum over non-overlapping windows.
-fn spectrum(samples: &[f64]) -> Option<Vec<f64>> {
-    use rustfft::{num_complex::Complex, FftPlanner};
-    if samples.len() < WINDOW {
-        return None;
-    }
-    let mut planner = FftPlanner::new();
-    let fft = planner.plan_fft_forward(WINDOW);
-
-    let mut acc = vec![0.0_f64; WINDOW / 2];
-    let mut windows = 0usize;
-
-    // Sample across the whole file rather than its head. A stem commonly
-    // opens with silence -- the part that has not entered the arrangement
-    // yet -- and measuring only the first seconds reports the silence and
-    // drops the spectrum entirely. Work is still capped, by striding.
-    let available = samples.len() / WINDOW;
-    let stride = available.div_ceil(MAX_WINDOWS).max(1);
-
-    for chunk in samples.chunks_exact(WINDOW).step_by(stride) {
-        // Skip windows that carry nothing: an empty window contributes no
-        // spectral information and biases the mean toward zero.
-        let energy: f64 = chunk.iter().map(|s| s * s).sum();
-        if energy <= f64::EPSILON {
-            continue;
-        }
-        let mut buf: Vec<Complex<f64>> = chunk
-            .iter()
-            .enumerate()
-            .map(|(n, s)| Complex::new(s * hann(n, WINDOW), 0.0))
-            .collect();
-        fft.process(&mut buf);
-        for (i, slot) in acc.iter_mut().enumerate() {
-            *slot += buf[i].norm();
-        }
-        windows += 1;
-    }
-    // Every window was silent: the file has no spectrum to report, which
-    // is a fact about it rather than a failure to measure.
-    if windows == 0 {
-        return None;
-    }
-    for slot in acc.iter_mut() {
-        *slot /= windows as f64;
-    }
-    Some(acc)
+/// Average magnitude spectrum over non-overlapping windows, gathered while
+/// streaming.
+///
+/// Windows are sampled across the whole file rather than its head. A stem
+/// commonly opens with silence -- the part that has not entered the
+/// arrangement yet -- and measuring only the first seconds reports the
+/// silence and drops the spectrum entirely. Work is still capped, by
+/// striding.
+struct SpectrumAcc {
+    fft: std::sync::Arc<dyn rustfft::Fft<f64>>,
+    stride: usize,
+    available: usize,
+    window: Vec<f64>,
+    acc: Vec<f64>,
+    windows: usize,
 }
 
-fn spectral_centroid(samples: &[f64], sample_rate: u32) -> Option<f64> {
-    let spec = spectrum(samples)?;
+impl SpectrumAcc {
+    fn new(frames: usize) -> Self {
+        let available = frames / WINDOW;
+        Self {
+            fft: rustfft::FftPlanner::new().plan_fft_forward(WINDOW),
+            stride: available.div_ceil(MAX_WINDOWS).max(1),
+            available,
+            window: Vec::with_capacity(WINDOW),
+            acc: vec![0.0; WINDOW / 2],
+            windows: 0,
+        }
+    }
+
+    fn push(&mut self, index: usize, mono: f64) {
+        let w = index / WINDOW;
+        if w >= self.available || w % self.stride != 0 {
+            return;
+        }
+        self.window.push(mono);
+        if self.window.len() < WINDOW {
+            return;
+        }
+        // Skip windows that carry nothing: an empty window contributes no
+        // spectral information and biases the mean toward zero.
+        let energy: f64 = self.window.iter().map(|s| s * s).sum();
+        if energy > f64::EPSILON {
+            use rustfft::num_complex::Complex;
+            let mut buf: Vec<Complex<f64>> = self
+                .window
+                .iter()
+                .enumerate()
+                .map(|(n, s)| Complex::new(s * hann(n, WINDOW), 0.0))
+                .collect();
+            self.fft.process(&mut buf);
+            for (i, slot) in self.acc.iter_mut().enumerate() {
+                *slot += buf[i].norm();
+            }
+            self.windows += 1;
+        }
+        self.window.clear();
+    }
+
+    /// Every window was silent: the file has no spectrum to report, which
+    /// is a fact about it rather than a failure to measure.
+    fn finish(mut self) -> Option<Vec<f64>> {
+        if self.windows == 0 {
+            return None;
+        }
+        for slot in self.acc.iter_mut() {
+            *slot /= self.windows as f64;
+        }
+        Some(self.acc)
+    }
+}
+
+fn spectral_centroid(spec: &[f64], sample_rate: u32) -> Option<f64> {
     let bin_width = sample_rate as f64 / WINDOW as f64;
     let total: f64 = spec.iter().sum();
     if total <= 0.0 {
@@ -324,8 +430,7 @@ fn spectral_centroid(samples: &[f64], sample_rate: u32) -> Option<f64> {
 }
 
 /// Proportion of spectral energy below 200 Hz -- the band a bass lives in.
-fn low_band_ratio(samples: &[f64], sample_rate: u32) -> Option<f64> {
-    let spec = spectrum(samples)?;
+fn low_band_ratio(spec: &[f64], sample_rate: u32) -> Option<f64> {
     let bin_width = sample_rate as f64 / WINDOW as f64;
     let cutoff = (200.0 / bin_width).round() as usize;
     let total: f64 = spec.iter().sum();
@@ -336,28 +441,41 @@ fn low_band_ratio(samples: &[f64], sample_rate: u32) -> Option<f64> {
     Some(low / total)
 }
 
-fn correlation(l: &[f64], r: &[f64]) -> Option<f64> {
-    let n = l.len().min(r.len());
-    if n == 0 {
-        return None;
+/// Running sums for the Pearson correlation of two channels.
+#[derive(Default)]
+struct StereoSums {
+    n: f64,
+    l: f64,
+    r: f64,
+    ll: f64,
+    rr: f64,
+    lr: f64,
+}
+
+impl StereoSums {
+    fn push(&mut self, l: f64, r: f64) {
+        self.n += 1.0;
+        self.l += l;
+        self.r += r;
+        self.ll += l * l;
+        self.rr += r * r;
+        self.lr += l * r;
     }
-    let (lm, rm) = (
-        l[..n].iter().sum::<f64>() / n as f64,
-        r[..n].iter().sum::<f64>() / n as f64,
-    );
-    let mut num = 0.0;
-    let (mut dl, mut dr) = (0.0, 0.0);
-    for i in 0..n {
-        let (a, b) = (l[i] - lm, r[i] - rm);
-        num += a * b;
-        dl += a * a;
-        dr += b * b;
+
+    fn correlation(&self) -> Option<f64> {
+        if self.n == 0.0 {
+            return None;
+        }
+        let (lm, rm) = (self.l / self.n, self.r / self.n);
+        let cov = self.lr - self.n * lm * rm;
+        let vl = self.ll - self.n * lm * lm;
+        let vr = self.rr - self.n * rm * rm;
+        let den = (vl * vr).sqrt();
+        if !(den > 0.0) {
+            return None;
+        }
+        Some((cov / den).clamp(-1.0, 1.0))
     }
-    let den = (dl * dr).sqrt();
-    if den <= 0.0 {
-        return None;
-    }
-    Some(num / den)
 }
 
 #[cfg(test)]
@@ -408,6 +526,53 @@ mod tests {
             .find(|m| m.channel == "spectrum.low_ratio")
             .expect("low ratio");
         assert!(low.value > 0.5, "low ratio {}", low.value);
+
+        let _ = std::fs::remove_file(&p);
+    }
+
+    // The delivery format for picture: stereo, 24-bit, 48 kHz. A 1 kHz tone
+    // at -23 dBFS in both channels is EBU Tech 3341 case 1, and must come
+    // back through the file path as -23 LUFS.
+    #[test]
+    fn a_picture_delivery_wav_carries_programme_loudness() {
+        let dir = std::env::temp_dir().join("hk_analysis_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("tone_48k_24bit.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 24,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&p, spec).unwrap();
+        let amp = 10f64.powf(-23.0 / 20.0) * f64::from((1 << 23) - 1);
+        for i in 0..(48_000 * 10) {
+            let s = (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 48_000.0).sin();
+            let v = (s * amp).round() as i32;
+            w.write_sample(v).unwrap();
+            w.write_sample(v).unwrap();
+        }
+        w.finalize().unwrap();
+
+        let s = analyse(&p);
+        let get = |c: &str| {
+            s.measurements
+                .iter()
+                .find(|m| m.channel == c)
+                .unwrap_or_else(|| panic!("{c} missing"))
+                .clone()
+        };
+        let i = get("loudness.integrated");
+        assert!((i.value + 23.0).abs() < 0.1, "integrated {}", i.value);
+        assert!(i.floor > 0.0 && i.floor < 0.01, "integrated floor {}", i.floor);
+
+        let tp = get("loudness.true_peak");
+        assert!((tp.value + 23.0).abs() < 0.1, "true peak {}", tp.value);
+        assert!((tp.floor - 0.688).abs() < 0.001, "true-peak floor {}", tp.floor);
+
+        // a steady tone has no range to speak of
+        assert!(get("loudness.range").value < 0.1);
+        assert!((get("stereo.correlation").value - 1.0).abs() < 1e-6);
 
         let _ = std::fs::remove_file(&p);
     }
