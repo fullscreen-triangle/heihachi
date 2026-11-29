@@ -15,6 +15,263 @@ that touches your work stays on your machine.
 
 ---
 
+## Heihachi Studio
+
+`heihachi` with no arguments is the studio (`app.rs`). `install-studio.ps1` builds the
+web app, then the kernel (which embeds the web app's `dist/` with `rust-embed`). It
+copies the binary to `%LOCALAPPDATA%\Programs\Heihachi Studio\Heihachi Studio.exe`
+and makes Desktop and Start-menu shortcuts.
+
+The icon is 八 (*hachi*), drawn as two brush strokes with a bolt of thunder between
+them. Its source is `assets/icon/heihachi.svg`. `render.mjs` and `make_ico.py` there turn it
+into `heihachi.ico`, which `daemon/build.rs` embeds in the binary through `heihachi.rc`,
+together with the version names Explorer and Task Manager show. The page uses the same
+SVG as its favicon and title-bar mark.
+
+**What a launch does**
+
+1. Finds the home: `--home`, else `$HEIHACHI_HOME`, else `Documents\Heihachi Studio`.
+2. If `.heihachi/studio.json` names a running instance that answers with its token,
+   it opens the browser on that instance and exits.
+3. On first run, it imports `samples/NEONLIGHT-SPRECH FUNK_Remix Stems` from this
+   checkout as `projects/sprechfunk-remix`, with the targets and searches from
+   `projects/sprechfunk-remix/workspace`. The released remaster in that folder
+   (`DSCOPE004_4_…_2020Remaster.wav`) becomes the session's reference, not a track.
+4. It restores the runtime graph from `<home>/.heihachi/runtime.json`. One record
+   spans every project; node names are prefixed with the project's name.
+5. It reads the assistant keys (environment, then `keys.env` files, then this
+   checkout's `web/.env.local`). The keys stay in the process: no route returns one,
+   and the page never sees one.
+6. It binds `127.0.0.1:7749`, or any free port, and opens
+   `http://127.0.0.1:<port>/#t=<token>`. The fragment is never sent to a server; the
+   page moves it into session storage and clears it from the address bar.
+
+**The DAW** (`daemon/src/daw/`)
+
+```
+session.rs   the mix as data: tracks (stem, offset, bus), buses, master; strips with inserts
+import.rs    stems -> session; positions from the BWF bext TimeReference (read past `data`)
+dsp.rs       RBJ biquad EQ, compressor, tanh saturation, tempo-synced delay,
+             Freeverb reverb, M/S width, look-ahead sample-peak limiter, pan law
+render.rs    offline render: 16 384-frame blocks, tracks split across threads,
+             buses -> master; writes master/bus/track WAVs (f32) and frames.json
+targets.rs   margins: each .sgn construct bound to master, a bus or a track by name
+```
+
+The 50-stem Sprech Funk session (177 s plus a 4 s tail) renders, writes master and
+buses, and measures all eight files in 28 s on this machine. Each render is a
+revision folder `bounces/rNNNN/` holding `render.json` (measurements and margins),
+`frames.json` (one row per 100 ms: momentary and short-term LUFS, RMS, peak,
+centroid, correlation, each bus's level, the loudest bus) and the WAVs. Audio is kept
+for the newest 8 revisions; reports are kept for every revision.
+
+**The reference** (`Session.reference`). A finished record the mix is compared
+with: file, offset in samples, length, channels and rate. It is never mixed. It is
+measured with the same instruments as a bounce, once, and cached in
+`.cache/reference-measurements.json` and `.cache/reference-frames.json`, so the
+first launch measures it in the background and later launches read the cache. It is
+served at `/media/reference` (range requests) and `/api/app/peaks?reference=true`.
+`POST /api/app/reference {file, offset_seconds}` sets or clears it. For Sprech Funk
+the stems line up with the remaster at lag 0. Cross-correlating the summed stems
+with the remaster gives a peak at 0 within 0.25 ms. The stems end at 176.7 s. The
+record runs 273 s, so the arrangement is drawn to the reference's length and shaded
+where the stems end.
+
+**Arranging as the record** (`daw/arrange.rs`, `heihachi arrange`). Stems exported
+from a DAW run the whole song and are silent where they do not play. Arranging reads
+each stem once. Per bar it measures RMS, peak and crest, the shares of spectral energy
+below 150 Hz, from 150 Hz to 4 kHz and above, the centroid and the stereo width. It
+also keeps a boxcar-decimated mono signal (factor 16). Clips are the runs of sounding
+bars: a bar sounds above −60 dBFS and within 50 dB of the stem's loudest bar, and a
+gap of two silent bars ends a clip. Sections start where the set of sounding stems
+changes, and novelty boundaries are at least 8 bars apart. A section is a drop
+(bass, and within 3 dB of the loud quarter of the song), a break (no drums, no bass),
+an intro or build (before the first drop), or an outro (after the last).
+
+Past the stems' end, each record bar is fitted, by non-negative least squares, on the
+stems sounding in each candidate source bar. The candidates are the 10 bars whose
+stem sum correlates best, plus the continuations of the previous bar's candidates. A
+Viterbi path picks one source bar, or "unexplained", per record bar. It adds 0.05 for
+continuing the previous source bar. A bar is explained when its fit is at least half
+the median fit of the record on the stems at their own positions. For Sprech Funk,
+that median is 0.504. Each run of record bars repeating consecutive stem bars is
+fitted again as a whole, and so is the same run in place. A stem is present when the
+fit detects it in place (dropping it costs at least 0.001 of fit) and its gain in the
+repeat is at least a quarter of its gain in place. It is absent when detectable and
+below that, and undetermined when not detectable even in place. An undetermined stem
+is placed only when its bus has a present stem and no absent one in that run. Sprech
+Funk's record bars 129–176 repeat stem material and are rebuilt with clips. That
+includes the kick-only bars 169–175, where both hi-hat loops and the radio voice are
+certified absent. Bars 177–198 are unexplained, with fits of 0.05–0.16 against a
+threshold of 0.25. Arranging takes 8–10 s and writes `.cache/arrangement.json`. The
+session it replaced is kept as `session.before-arrange.json`.
+
+**Clips in the renderer.** A track with clips plays each one from `source` frames
+into its stem, placed at `start`. The reader seeks only when a clip does not continue
+the last. A clip edge that cuts into the stem gets a 3 ms fade; a stem's own start or
+end, or two clips that continue each other, do not.
+
+**Tags** (`daw/tags.rs`, `heihachi tags`). The parts of the session are entities:
+`bus:<id>`, `track:<id>`, `clip:<track>@<bar>` (with `.n` when two clips of a track
+start in one bar) and `section:<id>`. Each is written to
+`.heihachi/tags/corpus/<kind>/<id>.md`. The head holds its name and kind, the
+headings the sections it plays in, and the body its words. The words are its name,
+its bus and role, and its section kinds and ordinals. They also include words read
+off its bars (`sub`, `low`, `midrange`, `bright`, `dark`, `percussive`, `punchy`,
+`sustained`, `wide`, `stereo`, `mono`, `loud`, `quiet`), `repeat` and `unconfirmed`
+for repeated clips, and the words the user deposited. Bar numbers are left out: a
+position is an identifier, not an observation. `okgg run --generator lexical`
+individuates the corpus. The graph keeps its witnessed values, the concepts with
+their extensions and subsumption, and the cells it could not split. On Sprech Funk:
+411 parts, 31 values, 31 concepts, V = 0.89, 1.9 s.
+
+**Resolution** follows the directional pair (`directional-model-ckg-catalogue`):
+determination is computed fresh against the graph, by probes of distinct kind:
+- *pointer*: the parts under what the user clicked or dragged;
+- *words*: the parts whose name, deposited words, witnessed values or words match.
+  Matches are scored 3, 3, 2 and 1. A name the words cover completely is preferred,
+  a section kind restricts the match to its bars, an ordinal restricts it to one group
+  of those sections, and a container is dropped when parts inside it were reached;
+- *time*: the sections and clips at `bar N`, `bars N-M` or `m:ss`;
+- *model*: the parts the language model proposes, as one probe among the others.
+
+The class is the set of parts that meet something every reaching probe reached. Two
+parts meet when they are the same, or their spans overlap and their lanes agree. The
+class is narrowed to its most specific kind. It is *convergent* when non-empty. It is
+*contested* when the probes reach parts that do not meet, and then the determination
+declines with each probe's class rather than choosing between them. A convergent
+determination of at most three parts deposits the user's new words onto them in
+`.heihachi/tags/deposits.jsonl`. That record only advances: a retraction is another
+deposit. Two seconds after a deposit the graph is rebuilt, so the words become
+observations.
+
+**Examples** (`daw/examples.rs`, `views/examples.ts`). A dropped file is stored as is
+in `examples/`. It is decoded once with symphonia (WAV, MP3, FLAC, Vorbis, AAC/M4A,
+ALAC) to `examples/.decoded/<slug>.wav`, and its marks are kept in
+`examples/<slug>.notes.json`: regions (`start`, `end`, `label`, `alone`, `note`) and
+hits (`t`, `label`, `suggested`). A **profile** of audio over some windows has three
+parts. The spectral shape is the power in 29 third-octave bands from 25 Hz to
+16 kHz, relative to the total from 50 Hz to 12.5 kHz, so loudness does not enter.
+The crest is the peak over the RMS of the 50 ms blocks that sound. The width is side
+energy over total. A profile of hits reads the 120 ms after each hit.
+
+**Hit suggestions** use 1024-point frames hopped by 256. Each frame gets an onset
+value: the rectified rise of log energy in three bands, below 150 Hz, 200 Hz–3.5 kHz
+and above 7 kHz, each divided by its own mean plus one standard deviation, and summed
+over the bands that sound. Peaks 1.5 standard deviations above the mean, at least
+50 ms apart, are onsets. An onset is named by how close each band comes to its
+loudest in the next 5 frames: a kick if the lows reach within 12 dB, else a snare if
+the mids reach within 9 dB, else a hat. A rise in dB from near silence says nothing,
+and level does. On two drum-and-bass loops this placed the kicks and the snares on 2
+and 4 where they are, with a few quieter snares that are likely ghost notes.
+
+**Matching** renders the target alone (solo, or the whole mix for `master`) over the
+chosen range with 1 s of pre-roll, and profiles it with the same windows. With
+`hits`, it reads the hits found in the user's render. It then proposes three things:
+- *EQ*: fitted by coordinate descent over high-pass {0, 30, 45, 70 Hz}, a low shelf
+  {60, 100, 150 Hz} from −12 to +12 dB, a bell at third-octave centres from 160 Hz to
+  6.3 kHz from −10 to +10 dB with Q {0.7, 1.4, 2.5}, and a high shelf
+  {3.5, 6, 9 kHz} from −12 to +12 dB. Each candidate is scored by the shape after the
+  EQ, from the EQ's response measured with an impulse and renormalised. The score is
+  the shape distance (RMS of band differences from 40 Hz to 12.5 kHz) plus a small
+  penalty on gain.
+- *compressor*: 4:1, attack 15 ms, release 120 ms, proposed when the reference's crest
+  is more than 2 dB lower. Its threshold is set so the peaks lose about the crest
+  difference.
+- *width*: the square root of the ratio of widths, unless either side is mono.
+
+The part is rendered again with the proposal, and the distance is reported before and
+after. In the test, the drums bus at 0:15–0:20 against a mono DnB loop went from 9.5
+to 4.6 dB. Four audition files go to `bounces/plans/match-<slug>/` and play like a
+plan's passes. Nothing is applied until the user applies the patch ops.
+
+**Plans** (`daw/plan.rs`, `.plan`, `heihachi plan`). A plan is parsed line by line
+(`--` comments). `plan <title>` and `preroll <time>` are optional; `range <start> to
+<end>` is required, on the plan or on a pass. Times are `m:ss(.s)`, seconds or
+`bar N`; `range bars A-B` runs from the start of bar A to the end of bar B. Each
+`pass <name>` takes `play <n>` (or `play loop`), `keep` (start from the previous
+pass's changes), its own `range`, and change lines `<targets>: <change>[; ...] [from
+<time>] [to <time>]`. The targets are track ids, `bus <id>`, `master`, or a quoted
+phrase. A phrase is resolved by the tags with the pass's range as the pointer, so
+"the hats" names the hats sounding in that range, and a contested phrase is an error.
+The changes are `mute`/`drop`, `solo`, `gain <dB>` (relative), `pan <x>`, or an effect
+with `name value` parameters. Parameter names are read from the effect's defaults,
+so an unknown one is refused with the list of known ones. The checker's diagnostics
+carry remedies like sangoma's. A target that does not sound in its range is a
+warning, because the change will not be heard.
+
+A pass is applied to a copy of the session. Whole-pass changes set the strip; windowed
+ones become `Strip.automation` (`Timed::Mute`, `Timed::Gain`, or `Timed::Insert` for an
+added insert). The renderer runs a windowed insert throughout, so its tail is warm,
+and crossfades dry to wet at the window's edges. Mutes and gain changes are envelopes.
+Every window ramps over 10 ms. `render_range` renders only `[start − preroll, end)`
+and keeps `[start, end)`; clips are read by seeking, so a range in the middle of the
+song costs what its length costs. `/api/app/plan/render` writes
+`bounces/plans/<plan>/pass-N.wav` with a `plan.json` and measures each pass. The page
+decodes the passes into Web Audio buffers and schedules every loop on the audio
+clock, so loops and passes join without gaps. The example plan's drop-out pass
+matches the pass before it bit for bit up to 0:17, and differs by exactly the muted
+drum loop after.
+
+**Margins.** A construct named `master`, a bus id (also `<id>_bus`, singular or
+plural) or a track id is bound to that bounce. Target names are mapped to measurement
+channels (`integrated` → `loudness.integrated`, `true_peak`, `lra`, `crest`,
+`centroid`, `correlation`, `low_ratio`, ...). Each target gives a signed margin and
+`floor = max(target resolution, measurement floor)`, with the state `inside`,
+`outside`, `unresolved` (within the floor), `unmeasured` (no instrument for that
+name) or `unbound`. There is no pass or fail; margins are values in the graph like
+everything else.
+
+**The page** (`web/src/studio/`). Three columns. The left has the activity bar and
+the side view (explorer, renders, runtime graph). The middle is a tab group whose
+first tab, pinned, is the chat; files open beside it, and the problems, margins and
+output panels sit underneath. The right is a second tab group holding the DAW:
+Arrange (pinned), Mixer and Charts. Both column widths and the panel height are
+dragged with sashes and remembered. The title bar holds the transport, the A/B
+button and Render. A/B swaps between the render and the reference at the same
+position. Keys: F5 render, Space play, A toggles A/B, Ctrl+L chat, Ctrl+J panel,
+Ctrl+B side bar.
+
+**The assistants** (`assist.rs`, `views/assistant.ts`, `tools.ts`). The page keeps
+the conversation in chat-completions form. DeepSeek (`api.deepseek.com`) takes it
+as it is. OpenAI (`api.openai.com/v1`) is called through its Responses API with
+`store: false`. Its reasoning models refuse function tools on chat-completions, so
+the kernel turns tool calls into `function_call` items and tool results into
+`function_call_output` items. Model lists come from each provider's
+`/models`; the default is the newest full-size model. Each conversation is prefixed
+with a system prompt describing the languages and the session, plus the studio's
+state: the session summary, the latest measurements, the reference's measurements
+and the margins as the targets read now. Replies stream to the page over SSE,
+including streamed tool calls, which the kernel assembles by index.
+
+The tools run in the page, against the same API the page uses: `get_session`,
+`list_files`, `read_file`, `check_program`, `get_measurements` (a render or the
+reference), `get_margins`, `get_timeline` (loudness and the loudest bus over windows
+of the song), `render` (waits for it), `play`, `list_examples`, `match_example`,
+`resolve` (the determination above,
+with what the user points at), `get_tags`, `play_plan` (renders and plays a plan and
+returns each pass's measurements), and the three changes, `write_file`,
+`patch_session` and `tag`. A change shows an Approve/Decline card, unless the user has ticked
+"apply changes without asking". A loop runs at most 20 model turns per message. For
+DeepSeek, the turn's `reasoning_content` is sent back with its tool calls, as its
+thinking mode asks. After every render, one model is also asked for the distinctions the
+master draws (the constructor rung that Ollama filled before), with quality words
+filtered at the boundary.
+
+**What it does not do**
+
+- **No live mixing in the browser.** You hear a change by rendering it, which takes
+  seconds and leaves a measured revision behind. Alt+click a clip to hear a stem on
+  its own.
+- **No resampling.** A session runs at the rate most of its stems share; stems at
+  another rate are skipped at import, with the reason.
+- **The limiter limits sample peaks.** The true peak can sit above its ceiling.
+  `loudness.true_peak` says by how much, to ±0.688 dB.
+- **No third-party plugins in the DAW yet.** `clap_host.rs` can render a CLAP chain
+  for a `sangoma` construct, but session inserts are the built-in set only.
+
+---
+
 ## Running it
 
 ```bash
@@ -101,6 +358,16 @@ mix.
 
 Analysis streams the file in two passes rather than loading it, so an
 hour-long episode mix is measured in constant memory.
+
+**Writing `.flp`.** `fl-script/flp_project.py` builds a project from a folder of
+time-stamped stems: one audio clip, playlist track and named mixer insert per stem, at the
+position its `time_reference` tag gives. The format is undocumented, so nothing is
+invented. The project is FL's own Empty template, and every structure added is copied
+from a demo **saved by the same FL build** (24.2.99). A clip channel copied from a 25.2
+project loads in 24.2 as a stub a fraction of a bar long. Field meanings were established
+by comparing many instances in FL's demos, then checked by opening the result in FL.
+Audio-clip offsets are milliseconds into the sample (−1/−1 means the whole sample);
+automation-clip offsets are beats.
 
 **What is parsed from `.flp`**: the outer event stream — plugin names,
 channel names, tempo. The format is undocumented; anything unrecognised is

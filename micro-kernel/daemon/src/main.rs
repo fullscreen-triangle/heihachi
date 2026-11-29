@@ -1,5 +1,6 @@
 //! The heihachi CLI.
 //!
+//!   heihachi                       run the studio (also: heihachi studio)
 //!   heihachi serve --watch <dir>   run the daemon and print a pairing token
 //!   heihachi check <file>          check a .mma or .sgn without running it
 //!   heihachi observe <render>      measure one render and print the values
@@ -26,12 +27,27 @@ use heihachi_daemon::studio::{self, Studio};
 #[derive(Parser)]
 #[command(name = "heihachi", version, about = "The heihachi micro-kernel daemon")]
 struct Cli {
+    /// With no command, run the studio: what a double-click does.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run Heihachi Studio: the kernel, the DAW and the IDE, opened in the
+    /// browser with pairing already done. The default.
+    Studio {
+        /// Where projects and the runtime record live. Defaults to
+        /// $HEIHACHI_HOME, then Documents/Heihachi Studio.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Preferred loopback port; another is taken if it is busy.
+        #[arg(long, default_value_t = 7749)]
+        port: u16,
+        /// Do not open a browser.
+        #[arg(long)]
+        no_browser: bool,
+    },
     /// Run the local daemon and print a pairing token.
     Serve {
         /// Address to bind. Loopback by default, and you should leave it there.
@@ -71,6 +87,41 @@ enum Command {
     },
     /// Measure one render and print what was recovered.
     Observe { render: PathBuf },
+    /// Arrange a project as its record: clips where the stems sound, the
+    /// song's sections, and repeats of stem bars past the stems' end.
+    Arrange {
+        /// The project folder (holding session.json).
+        project: PathBuf,
+        /// Print the arrangement without writing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Build a project's tag graph (okgg over its parts) and print it; with
+    /// --resolve, show what some words resolve to (nothing is recorded).
+    Tags {
+        project: PathBuf,
+        #[arg(long)]
+        resolve: Option<String>,
+    },
+    /// Suggest the hits (kick, snare, hat) in an audio file.
+    Hits {
+        file: PathBuf,
+        #[arg(long, default_value = "0")]
+        from: f64,
+        #[arg(long)]
+        to: Option<f64>,
+    },
+    /// Check a plan against a project and render its passes (to --out, or
+    /// the project's bounces/plans/).
+    Plan {
+        project: PathBuf,
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Only check it.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[tokio::main]
@@ -83,13 +134,159 @@ async fn main() -> anyhow::Result<()> {
         .with_target(false)
         .init();
 
-    match Cli::parse().command {
+    let command = Cli::parse().command.unwrap_or(Command::Studio { home: None, port: 7749, no_browser: false });
+    match command {
+        Command::Studio { home, port, no_browser } => {
+            let result = heihachi_daemon::app::launch(heihachi_daemon::app::LaunchOptions {
+                home,
+                port,
+                open_browser: !no_browser,
+                token: generate_token(),
+            })
+            .await;
+            if let Err(e) = &result {
+                // a double-clicked window closes at once; keep the reason readable
+                eprintln!("
+  Heihachi Studio stopped: {e:#}");
+                eprintln!("  press Enter to close");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+            result
+        }
         Command::Serve { addr, watch, workspace, ollama, model, token, fl_addr, clap_dir } => {
             serve(addr, watch, workspace, ollama, model, token, fl_addr, clap_dir).await
         }
         Command::Check { file, backend_resolution } => check(file, backend_resolution),
         Command::Observe { render } => observe(render),
+        Command::Arrange { project, dry_run } => arrange(project, dry_run),
+        Command::Tags { project, resolve } => tags(project, resolve),
+        Command::Plan { project, file, out, check } => plan(project, file, out, check),
+        Command::Hits { file, from, to } => {
+            use heihachi_daemon::daw::examples;
+            let (audio, rate, _) = examples::decode(&file).map_err(anyhow::Error::msg)?;
+            let end = to.unwrap_or(audio.len() as f64 / 2.0 / rate as f64);
+            let hits = examples::suggest_hits(&audio, rate, from, end);
+            for l in ["kick", "snare", "hat"] {
+                let ts: Vec<String> = hits.iter().filter(|h| h.label == l).map(|h| format!("{:.2}", h.t)).collect();
+                println!("  {l:<6} {:>3}  {}", ts.len(), ts.join(" "));
+            }
+            Ok(())
+        }
     }
+}
+
+fn plan(dir: PathBuf, file: PathBuf, out: Option<PathBuf>, check_only: bool) -> anyhow::Result<()> {
+    use heihachi_daemon::daw::{plan, render, session::slug, tags, Project};
+    let p = Project::open(&dir).map_err(anyhow::Error::msg)?;
+    let source = std::fs::read_to_string(&file)?;
+    let graph = tags::load(&dir);
+    let (parsed, result) = plan::parse(&source, &p.session, graph.as_ref());
+    for d in &result.diagnostics {
+        println!("  {}:{}: {:?} [{}] {} -- {}", file.display(), d.line, d.severity, d.rule, d.message, d.remedy);
+    }
+    let Some(pl) = parsed else {
+        anyhow::bail!("the plan has errors");
+    };
+    for line in plan::describe(&pl, &p.session) {
+        println!("  pass  {line}");
+    }
+    if check_only {
+        return Ok(());
+    }
+    let folder = out.unwrap_or_else(|| dir.join("bounces").join("plans").join(slug(&pl.name)));
+    std::fs::create_dir_all(&folder)?;
+    let rate = p.session.sample_rate as f64;
+    for (k, pass) in pl.passes.iter().enumerate() {
+        let t = std::time::Instant::now();
+        let variant = plan::apply(&p.session, pass);
+        let (audio, _) = render::render_range(&variant, (pass.start * rate) as u64, (pass.end * rate) as u64, (pl.preroll * rate) as u64).map_err(anyhow::Error::msg)?;
+        let path = folder.join(format!("pass-{}.wav", k + 1));
+        render::write_wav(&path, p.session.sample_rate, &audio).map_err(anyhow::Error::msg)?;
+        let m = heihachi_daemon::integrations::analysis::analyse(&path);
+        let v = |c: &str| m.measurements.iter().find(|x| x.channel == c).map_or(f64::NAN, |x| x.value);
+        println!(
+            "  {}  {:.2} s in {:.2} s: integrated {:.2} LUFS, true peak {:.2} dBTP, centroid {:.0} Hz",
+            path.display(),
+            audio.len() as f64 / 2.0 / rate,
+            t.elapsed().as_secs_f64(),
+            v("loudness.integrated"),
+            v("loudness.true_peak"),
+            v("spectrum.centroid")
+        );
+    }
+    Ok(())
+}
+
+fn tags(dir: PathBuf, words: Option<String>) -> anyhow::Result<()> {
+    use heihachi_daemon::daw::{arrange, tags, Project};
+    let p = Project::open(&dir).map_err(anyhow::Error::msg)?;
+    let arr = arrange::load(&dir).unwrap_or_default();
+    let g = tags::build(&dir, &p.session, &arr);
+    tags::save(&dir, &g).map_err(anyhow::Error::msg)?;
+    let st = &g.stats;
+    println!(
+        "  {} entities, {} facets, {} values, {} triples, {} concepts; V = {:.3} ({} of {} pairs certified, {} open, {} indiscernible, {} cells); {:.1} s",
+        st.entities, st.facets, g.values.len(), st.triples, g.concepts.len(), st.value, st.certified, st.pairs, st.open, st.indiscernible, st.cells, st.seconds
+    );
+    if let Some(n) = &g.note {
+        println!("  note: {n}");
+    }
+    let mut cs: Vec<&tags::Concept> = g.concepts.iter().filter(|c| c.extension.len() > 1).collect();
+    cs.sort_by_key(|c| std::cmp::Reverse(c.extension.len()));
+    for c in cs.iter().take(25) {
+        println!("  concept {:<40} {:>4} parts", c.names.join(" / "), c.extension.len());
+    }
+    if let Some(w) = words {
+        let d = tags::resolve(&g, &p.session, &w, &tags::Pointer::default(), &[]);
+        println!("  resolve {w:?}: {}", d.state);
+        for pr in d.probes.iter().filter(|p| p.invoked) {
+            println!("    probe {:<8} reached {}", pr.name, pr.reached.iter().take(6).cloned().collect::<Vec<_>>().join(" "));
+        }
+        for id in &d.class {
+            println!("    -> {id}");
+        }
+        for (i, c) in d.classes.iter().enumerate() {
+            println!("    class {i}: {}", c.join(" "));
+        }
+    }
+    Ok(())
+}
+
+fn arrange(dir: PathBuf, dry_run: bool) -> anyhow::Result<()> {
+    use heihachi_daemon::daw::{arrange, Project};
+    let mut p = Project::open(&dir).map_err(anyhow::Error::msg)?;
+    let a = arrange::arrange(&mut p.session, |f, what| eprint!("\r  {:3.0}% {what:<40}", f * 100.0)).map_err(anyhow::Error::msg)?;
+    eprintln!();
+    println!(
+        "  {} bars in the song, {} in the stems; {} clips; own-bar fit median {:.3}, explained above {:.3}; {:.1} s",
+        a.song_bars, a.stem_bars, a.clips, a.own_fit_median, a.explained_threshold, a.seconds
+    );
+    for s in &a.sections {
+        println!("  {:>4}-{:<4} {:<12} {:<8} {}", s.start_bar, s.end_bar, s.name, s.kind, s.source);
+    }
+    for r in &a.repeats {
+        println!(
+            "  repeat: record {}-{} <- stems {}-{}  fit {:.3}
+      present {}
+      absent {}
+      undetermined {}",
+            r.record_bars.0, r.record_bars.1, r.source_bars.0, r.source_bars.1, r.fit,
+            r.present.join(" "), r.absent.join(" "), r.undetermined.join(" ")
+        );
+    }
+    for (a0, b0) in &a.unexplained {
+        println!("  unexplained: record bars {a0}-{b0} (only the reference holds them)");
+    }
+    if !dry_run {
+        let backup = dir.join("session.before-arrange.json");
+        if !backup.exists() {
+            std::fs::copy(Project::session_path(&dir), &backup)?;
+        }
+        p.save().map_err(anyhow::Error::msg)?;
+        arrange::save(&dir, &a).map_err(anyhow::Error::msg)?;
+        println!("  written: session.json (previous kept as {})", backup.display());
+    }
+    Ok(())
 }
 
 fn generate_token() -> String {
@@ -372,9 +569,16 @@ fn observe(render: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Write the worked examples from the papers, once, so a first run has
-/// something to open.
+/// Write the worked examples from the papers into an empty workspace, so a
+/// first run has something to open.
+///
+/// Only into an empty one: a project workspace that already holds its own
+/// programs would otherwise gain two unrelated examples on every start, and
+/// regain them each time they were deleted.
 fn seed_workspace(workspace: &PathBuf) {
+    if server::workspace_has_programs(workspace) {
+        return;
+    }
     let recall = workspace.join("mishima").join("recall.mma");
     if !recall.exists() {
         let _ = std::fs::write(

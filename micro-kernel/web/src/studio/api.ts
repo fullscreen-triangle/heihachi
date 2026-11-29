@@ -1,0 +1,574 @@
+/**
+ * The studio's connection to its kernel.
+ *
+ * The page is served by the kernel it talks to, so there is one origin and
+ * nothing to configure. The launcher opens the page with the token in the
+ * URL fragment (`#t=...`); the fragment is never sent to a server. It is
+ * moved into session storage and removed from the address bar at once.
+ */
+
+import type { CheckResult, Delta, Diagnostic } from './protocol';
+import type { PlanReport } from './plan';
+
+export type { CheckResult, Delta, Diagnostic };
+
+export interface Measurement {
+  channel: string;
+  value: number;
+  floor: number;
+  unit: string;
+}
+
+export interface Insert {
+  type: string;
+  bypass?: boolean;
+  [param: string]: unknown;
+}
+
+export interface Strip {
+  gain_db: number;
+  pan: number;
+  mute: boolean;
+  solo: boolean;
+  inserts: Insert[];
+}
+
+export interface Track extends Strip {
+  id: string;
+  name: string;
+  file: string;
+  role: string;
+  colour: string;
+  offset: number;
+  frames: number;
+  channels: number;
+  bus: string;
+  /** Where parts of the stem play; empty means the whole stem from offset. */
+  clips?: Clip[];
+}
+
+/** Part of a stem: `length` frames from `source` in the file, played from `start`. */
+export interface Clip {
+  start: number;
+  source: number;
+  length: number;
+}
+
+export interface Section {
+  id: string;
+  name: string;
+  kind: string;
+  start_bar: number;
+  end_bar: number;
+  /** stems | repeat | reference */
+  source: string;
+}
+
+export interface Repeat {
+  record_bars: [number, number];
+  source_bars: [number, number];
+  fit: number;
+  present: string[];
+  absent: string[];
+  undetermined: string[];
+}
+
+export interface Arrangement {
+  bar_frames: number;
+  song_bars: number;
+  stem_bars: number;
+  sections: Section[];
+  repeats: Repeat[];
+  unexplained: [number, number][];
+  own_fit_median: number;
+  explained_threshold: number;
+  clips: number;
+  seconds: number;
+}
+
+export interface TagEntity {
+  id: string;
+  kind: 'bus' | 'track' | 'clip' | 'section';
+  label: string;
+  track?: string;
+  bus?: string;
+  start_bar: number;
+  end_bar: number;
+  words: string[];
+  values: string[];
+  deposits: string[];
+}
+
+export interface TagValue {
+  vid: string;
+  facet: string;
+  name: string;
+  cues: string[];
+  carriers: number;
+}
+
+export interface TagConcept {
+  id: string;
+  names: string[];
+  extension: string[];
+  broader: string[];
+}
+
+export interface TagGraph {
+  entities: TagEntity[];
+  values: TagValue[];
+  concepts: TagConcept[];
+  cells: string[][];
+  stats: {
+    entities: number;
+    pairs: number;
+    value: number;
+    certified: number;
+    open: number;
+    indiscernible: number;
+    cells: number;
+    facets: number;
+    triples: number;
+    generator: string;
+    seconds: number;
+    record: number;
+  };
+  note?: string;
+}
+
+/** A region of an example the user marked. */
+export interface ExRegion {
+  id: string;
+  start: number;
+  end: number;
+  label: string;
+  /** The labelled part plays alone here. */
+  alone?: boolean;
+  note?: string;
+}
+
+/** A hit the user marked (or one suggested and not yet kept). */
+export interface ExHit {
+  t: number;
+  label: string;
+  suggested?: boolean;
+}
+
+export interface Example {
+  slug: string;
+  name: string;
+  original: string;
+  seconds: number;
+  sample_rate: number;
+  channels: number;
+  regions: ExRegion[];
+  hits: ExHit[];
+}
+
+export interface Profile {
+  bands: number[];
+  rms_db: number;
+  peak_db: number;
+  crest_db: number;
+  width: number;
+  centroid_hz: number;
+  seconds: number;
+}
+
+export interface MatchReport {
+  example: string;
+  what: string;
+  target: string;
+  from: number;
+  to: number;
+  bands: number[];
+  reference: Profile;
+  before: Profile;
+  after: Profile;
+  distance_before: number;
+  distance_after: number;
+  ops: PatchOp[];
+  notes: string[];
+  audition: import('./plan').PlanReport;
+  seconds: number;
+}
+
+export interface MatchRequest {
+  example: string;
+  region?: string;
+  hits?: string;
+  target: string;
+  from: number;
+  to: number;
+}
+
+/** What the user points at in the DAW. */
+export interface Pointer {
+  start?: number;
+  end?: number;
+  tracks?: string[];
+  entities?: string[];
+}
+
+export interface Determination {
+  state: 'convergent' | 'contested' | 'empty';
+  class: string[];
+  classes: string[][];
+  probes: { name: string; invoked: boolean; reached: string[] }[];
+  deposited: string[];
+  record: number;
+}
+
+export interface Bus extends Strip {
+  id: string;
+  name: string;
+  colour: string;
+}
+
+export interface Reference {
+  name: string;
+  file: string;
+  offset: number;
+  frames: number;
+  channels: number;
+  sample_rate: number;
+}
+
+export interface Session {
+  reference?: Reference | null;
+  name: string;
+  sample_rate: number;
+  tempo: number;
+  tracks: Track[];
+  buses: Bus[];
+  master: Strip;
+  tail_seconds: number;
+  sections?: Section[];
+}
+
+export interface Bounce {
+  kind: 'master' | 'bus' | 'track';
+  id: string;
+  name: string;
+  file: string;
+  measurements: Measurement[];
+}
+
+export interface Margin {
+  file: string;
+  construct: string;
+  bound_to: string;
+  target: string;
+  channel: string;
+  relation: string;
+  bound: number;
+  value: number | null;
+  margin: number | null;
+  floor: number;
+  state: 'inside' | 'outside' | 'unresolved' | 'unmeasured' | 'unbound';
+  line: number;
+}
+
+export interface RenderReport {
+  revision: string;
+  session: string;
+  created_unix: number;
+  elapsed_ms: number;
+  sample_rate: number;
+  frames: number;
+  bounces: Bounce[];
+  margins: Margin[];
+  notes: string[];
+}
+
+export interface TreeNode {
+  name: string;
+  path: string;
+  dir: boolean;
+  children?: TreeNode[];
+}
+
+export interface Provider {
+  id: string;
+  label: string;
+  available: boolean;
+  key_source: string | null;
+}
+
+export interface Info {
+  version: string;
+  home: string;
+  project: string | null;
+  projects: string[];
+  providers: Provider[];
+  rendering: boolean;
+}
+
+export type PatchOp =
+  | { op: 'set'; target: string; field: 'gain_db' | 'pan' | 'mute' | 'solo'; value: number | boolean }
+  | { op: 'insert'; target: string; effect: Insert; index?: number }
+  | { op: 'update_insert'; target: string; index: number; effect: Insert }
+  | { op: 'remove_insert'; target: string; index: number };
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export type StreamEvent =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
+  | { type: 'tool_calls'; calls: ToolCall[]; reasoning: string }
+  | { type: 'error'; message: string }
+  | { type: 'done' };
+
+/** A message as the provider sees it, tool calls and results included. */
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+  reasoning_content?: string;
+}
+
+const KEY = 'heihachi.token';
+
+function takeToken(): string | null {
+  const m = location.hash.match(/[#&]t=([^&]+)/);
+  if (m) {
+    try {
+      sessionStorage.setItem(KEY, m[1]);
+    } catch {
+      /* storage may be blocked; the token still lives in this page */
+    }
+    history.replaceState(null, '', location.pathname + location.search);
+    return m[1];
+  }
+  try {
+    return sessionStorage.getItem(KEY);
+  } catch {
+    return null;
+  }
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+type Listener = (msg: { type: string; [k: string]: unknown }) => void;
+
+export class Api {
+  readonly token: string;
+  private listeners = new Set<Listener>();
+  connected = false;
+
+  constructor() {
+    const t = takeToken();
+    if (!t) throw new ApiError(401, 'no token');
+    this.token = t;
+  }
+
+  private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await fetch(path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText);
+    return data as T;
+  }
+
+  get<T>(path: string): Promise<T> {
+    return this.req<T>('GET', path);
+  }
+  post<T>(path: string, body: unknown): Promise<T> {
+    return this.req<T>('POST', path, body);
+  }
+  put<T>(path: string, body: unknown): Promise<T> {
+    return this.req<T>('PUT', path, body);
+  }
+
+  /** A URL an <audio> element can load: media routes take the token in the query. */
+  media(path: string): string {
+    return `${path}${path.includes('?') ? '&' : '?'}t=${encodeURIComponent(this.token)}`;
+  }
+
+  // ── typed calls ─────────────────────────────────────────────────────
+
+  info = () => this.get<Info>('/api/app/info');
+  tree = () => this.get<TreeNode[]>('/api/app/tree');
+  readFile = (path: string) => this.get<{ source: string }>(`/api/app/file?path=${encodeURIComponent(path)}`);
+  writeFile = (path: string, source: string) => this.put('/api/app/file', { path, source });
+  session = () => this.get<Session>('/api/app/session');
+  patch = (ops: PatchOp[]) => this.post<Session>('/api/app/session/patch', { ops });
+  render = (keep: 'master' | 'buses' | 'all') => this.post<{ revision: string }>('/api/app/render', { keep });
+  renders = () => this.get<RenderReport[]>('/api/app/renders');
+  margins = () => this.get<{ revision: string; margins: Margin[] } | Margin[]>('/api/app/margins');
+  frames = (rev: string) => this.get<Record<string, unknown>>(`/api/app/frames?rev=${encodeURIComponent(rev)}`);
+  peaks = (q: string) => this.get<{ per: number; peaks: [number, number][] }>(`/api/app/peaks?${q}`);
+  openProject = (name: string) => this.post('/api/app/projects/open', { name });
+  importProject = (folder: string, name: string, tempo: number, exclude: string[]) =>
+    this.post<{ name: string; report: { imported: number; skipped: [string, string][]; positioned_by_bext: number } }>(
+      '/api/app/projects/import',
+      { folder, name, tempo, exclude },
+    );
+  browse = (path: string) =>
+    this.get<{ path: string; parent: string | null; dirs: string[]; wavs: number }>(
+      `/api/app/browse?path=${encodeURIComponent(path)}`,
+    );
+  check = (language: 'mishima' | 'sangoma', source: string) => this.post<CheckResult>('/api/check', { language, source });
+  run = (language: 'mishima' | 'sangoma', source: string) => this.post<unknown>('/api/run', { language, source });
+  graph = () => this.get<{ nodes: GraphNode[]; edges: [string, string][]; report: { record: number } }>('/api/graph');
+  providers = () => this.get<Provider[]>('/api/assist/providers');
+  reference = () => this.get<{ reference: Reference | null; measurements: Measurement[] }>('/api/app/reference');
+  referenceFrames = () => this.get<Record<string, unknown>>('/api/app/reference/frames');
+  setReference = (file: string, offset_seconds = 0) => this.post('/api/app/reference', { file, offset_seconds });
+  renderStatus = () => this.get<{ rendering: boolean }>('/api/app/render/status');
+  models = (provider: string) => this.get<{ models: string[]; default: string | null }>(`/api/assist/models?provider=${provider}`);
+  arrange = () => this.post<{ started: boolean }>('/api/app/arrange', {});
+  examples = () => this.get<Example[]>('/api/app/examples');
+  async addExample(file: File): Promise<Example> {
+    const res = await fetch(`/api/app/examples?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText);
+    return data as Example;
+  }
+  saveExampleNotes = (slug: string, regions: ExRegion[], hits: ExHit[]) => this.put<Example>(`/api/app/examples/${slug}/notes`, { regions, hits });
+  deleteExample = (slug: string) => this.post(`/api/app/examples/${slug}/delete`, {});
+  examplePeaks = (slug: string) => this.get<{ per: number; peaks: [number, number][] }>(`/api/app/examples/${slug}/peaks`);
+  exampleHits = (slug: string, start: number, end: number) => this.post<ExHit[]>(`/api/app/examples/${slug}/hits`, { start, end });
+  exampleProfile = (slug: string, pick: { region?: string; hits?: string; start?: number; end?: number }) =>
+    this.post<{ what: string; bands: number[]; profile: Profile }>(`/api/app/examples/${slug}/profile`, pick);
+  match = (req: MatchRequest) => this.post<MatchReport>('/api/app/match', req);
+  checkPlan = (source: string) => this.post<CheckResult & { summary: string[]; seconds: number }>('/api/app/plan/check', { source });
+  renderPlan = (source: string) => this.post<PlanReport>('/api/app/plan/render', { source });
+  /** The session a render heard; null for renders made before they kept one. */
+  async renderSession(revision: string): Promise<Session | null> {
+    const res = await fetch(this.media(`/media/bounce/${encodeURIComponent(revision)}/session.json`));
+    return res.ok ? ((await res.json()) as Session) : null;
+  }
+  arrangement = () => this.get<Arrangement | { arranging: boolean; sections: [] }>('/api/app/arrangement');
+  tags = () => this.get<TagGraph>('/api/app/tags');
+  buildTags = () => this.post<{ stats: TagGraph['stats']; note?: string }>('/api/app/tags/build', {});
+  resolve = (words: string, pointer: Pointer | null, guess: string[] = [], deposit = true) =>
+    this.post<{ determination: Determination; class: unknown[]; classes: unknown[][] }>('/api/app/tags/resolve', {
+      words,
+      pointer: pointer ?? {},
+      guess,
+      deposit,
+    });
+  deposit = (entity: string, words: string, retract = false) =>
+    this.post<{ record: number }>('/api/app/tags/deposit', { entity, words, retract });
+
+  /** Stream an assistant reply. Resolves when the reply ends. */
+  async chat(
+    body: { provider: string; model: string | null; messages: ChatMessage[]; context: unknown; tools?: boolean },
+    onEvent: (e: StreamEvent | { type: 'model'; model: string }) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const res = await fetch('/api/assist/chat', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const t = await res.text();
+      let msg = t;
+      try {
+        msg = JSON.parse(t).error ?? t;
+      } catch {
+        /* plain text */
+      }
+      onEvent({ type: 'error', message: msg || res.statusText });
+      return;
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let cut: number;
+      while ((cut = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, cut);
+        buf = buf.slice(cut + 2);
+        let event = 'message';
+        const data: string[] = [];
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+        }
+        if (!data.length) continue;
+        if (event === 'model') onEvent({ type: 'model', model: data.join('\n') });
+        else onEvent(JSON.parse(data.join('\n')) as StreamEvent);
+      }
+    }
+  }
+
+  // ── live events ─────────────────────────────────────────────────────
+
+  onMessage(l: Listener): () => void {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  }
+
+  connect(onState: (connected: boolean) => void): void {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const open = (delay: number) => {
+      const ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(this.token)}`);
+      ws.onopen = () => {
+        this.connected = true;
+        onState(true);
+        delay = 500;
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          this.listeners.forEach((l) => l(msg));
+        } catch {
+          /* ignore malformed frames */
+        }
+      };
+      ws.onclose = () => {
+        this.connected = false;
+        onState(false);
+        setTimeout(() => open(Math.min(delay * 2, 8000)), delay);
+      };
+    };
+    open(500);
+  }
+}
+
+export interface GraphValue {
+  channel: string;
+  magnitude: unknown;
+  floor: number;
+  unit: string;
+  kind: 'reading' | 'anomaly' | 'finding' | 'decline';
+  record: number;
+  origin: string;
+}
+
+export interface GraphNode {
+  tau: string;
+  chunks: string[];
+  values: GraphValue[];
+}
+
+/** Session target strings, as the patch API spells them. */
+export const targetOf = (kind: 'track' | 'bus' | 'master', id?: string) =>
+  kind === 'master' ? 'master' : `${kind}:${id}`;

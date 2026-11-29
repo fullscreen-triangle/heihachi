@@ -311,6 +311,22 @@ impl Meter {
         }
     }
 
+    /// Momentary and short-term loudness every 100 ms, in LUFS, aligned so
+    /// entry `i` is the window ending at segment `i`. Entries before a full
+    /// window exists, and silent windows, are `None`. Call before `finish`.
+    pub fn series(&self) -> (Vec<Option<f64>>, Vec<Option<f64>>) {
+        let align = |len: usize| {
+            let powers = self.window_powers(len);
+            let mut out = vec![None; self.segments.len()];
+            for (k, p) in powers.into_iter().enumerate() {
+                let l = lufs(p);
+                out[k + len - 1] = l.is_finite().then_some(l);
+            }
+            out
+        };
+        (align(SEGMENTS_PER_BLOCK), align(SEGMENTS_PER_SHORT_TERM))
+    }
+
     /// Mean-square power of every window of `len` segments, advancing one
     /// segment (100 ms) at a time: 75 % overlap for blocks, as BS.1770
     /// specifies, and a 10 Hz update for short-term, as Tech 3342 asks.

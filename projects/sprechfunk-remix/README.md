@@ -28,6 +28,32 @@ sprechfunk-remix/
     └── mishima/  find_bass.mma  compare_master.mma
 ```
 
+## The FL Studio project
+
+`sprechfunk-remix.flp` holds all 50 remix stems, generated rather than assembled by hand:
+
+```powershell
+python micro-kernel\fl-script\flp_project.py `
+  "samples\NEONLIGHT-SPRECH FUNK_Remix Stems" projects\sprechfunk-remix\sprechfunk-remix.flp `
+  --tempo 174 --title "Sprech Funk (remix stems)" --exclude "DSCOPE004*"
+```
+
+- **One stem, one channel, one playlist track, one mixer insert**, each named after the
+  stem and coloured by role (drums, bass, synth, pad, voice, fx, send). Effects go on the
+  stem's insert.
+- **Every stem sits where Cubase exported it.** The stems carry Cubase's
+  `time_reference` in their tags. 43 start at the session locator, seven start 11,405
+  samples later: exactly 3/4 of a beat at 174 BPM. Summed at those offsets they line up
+  with the released master at 0.00 s (envelope correlation 0.48, against a median of 0.02
+  at other offsets). The pack covers the first 177 s of the 273 s track.
+- **174 BPM** was measured from the master (onset comb peak 173.9) and confirmed by that
+  3/4-beat offset.
+- `sprechfunk-remix.stems.json` records the layout: file, role, offset in samples,
+  position and length in ticks, channel, track and insert.
+
+Regenerating overwrites the `.flp`. Once you have put effects on inserts, save under a new
+name before regenerating.
+
 ## The reference, measured
 
 ```

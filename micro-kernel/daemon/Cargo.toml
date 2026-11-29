@@ -11,6 +11,9 @@ license = "MIT"
 name = "heihachi"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 # async runtime and http
 tokio = { version = "1", features = ["full"] }
@@ -34,7 +37,7 @@ hound = "3.5"
 rustfft = "6"
 
 # outbound http to ollama
-reqwest = { version = "0.11", features = ["json"] }
+reqwest = { version = "0.11", features = ["json", "stream"] }
 
 # misc
 rand = "0.8"
@@ -44,8 +47,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 directories = "5"
 byteorder = "1"
+
+# the studio: the web IDE embedded in the binary, served from loopback
+rust-embed = "8"
+mime_guess = "2"
+tower = { version = "0.4", features = ["util"] }
 clack-host = "0.1.1"
 clack-extensions = { version = "0.1.1", features = ["clack-host", "params"] }
+symphonia = { version = "0.5", features = ["mp3", "flac", "wav", "pcm", "vorbis", "ogg", "aac", "isomp4", "alac"] }
 
 [profile.release]
 opt-level = 3

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Heihachi Studio: 八 (hachi) as two brush strokes, with thunder between them. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#231b17"/>
+      <stop offset="1" stop-color="#0e0b0a"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe9a3"/>
+      <stop offset="0.55" stop-color="#f2c14e"/>
+      <stop offset="1" stop-color="#d9932a"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="52" fill="url(#tile)"/>
+  <rect x="5" y="5" width="246" height="246" rx="48" fill="none" stroke="#c8372d" stroke-width="6"/>
+  <!-- 丿: the left stroke, falling left and thinning to a point -->
+  <path d="M72 48 L112 56 C110 112 92 168 34 214 C58 166 74 112 72 48 Z" fill="#f3ede2"/>
+  <!-- ㇏: the right stroke, falling right and flaring at the foot -->
+  <path d="M156 76 L182 68 C190 122 206 160 234 176 L238 196 L214 204 C186 192 168 150 156 76 Z" fill="#c8372d"/>
+  <!-- thunder -->
+  <path d="M142 22 L116 124 L134 124 L120 234 L158 106 L140 106 L162 22 Z" fill="url(#bolt)" filter="url(#glow)"/>
+</svg>

@@ -5,7 +5,10 @@
 //! reads the tools already on the machine; `studio` turns a render into a
 //! node; `server` exposes all of it to a paired interface on loopback.
 
+pub mod app;
+pub mod assist;
 pub mod compose;
+pub mod daw;
 pub mod graph;
 pub mod integrations;
 pub mod lang;

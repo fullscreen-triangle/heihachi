@@ -83,7 +83,7 @@ struct TagEntry {
 /// The one prompt. It asks for distinctions and forbids judgement, because
 /// a model that returned a verdict would be answering a question the system
 /// has no vocabulary to represent.
-const PROMPT: &str = "\
+pub const PROMPT: &str = "\
 You are naming the distinctions a piece of audio draws. You are NOT judging it.
 
 Rules:

@@ -5,7 +5,6 @@
 //! anything else on the machine being able to; it is not a substitute for
 //! the loopback bind, which is the actual boundary.
 
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,6 +54,8 @@ pub enum ServerMessage {
     Export { event: Box<ExportEvent> },
     Status { status: StudioStatus },
     Error { message: String },
+    /// A studio event: render progress, a project switch, a file change.
+    App { event: serde_json::Value },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,7 +107,7 @@ fn authorised(headers: &HeaderMap, token: &str) -> bool {
 }
 
 /// Compare without leaking the position of the first difference.
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -585,38 +586,41 @@ async fn list_files(
     }
     let mut out = Vec::new();
     for sub in ["mishima", "sangoma"] {
-        let dir = state.workspace.join(sub);
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            let mut names: Vec<_> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file())
-                .collect();
-            names.sort();
-            for path in names {
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
+        let root = state.workspace.join(sub);
+        let mut files = Vec::new();
+        collect_files(&root, &mut files);
+        files.sort();
+        for path in files {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let language = match ext.as_str() {
+                "mma" => "mishima",
+                "sgn" => "sangoma",
+                _ => "other",
+            };
+            // Workspace-relative, `/`-separated, so a nested file such as
+            // `mishima/cues/s01e01.mma` round-trips through `resolve`.
+            let rel = path
+                .strip_prefix(&state.workspace)
+                .map(|r| {
+                    r.components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            out.push(FileEntry {
+                name: path
+                    .file_name()
+                    .and_then(|n| n.to_str())
                     .unwrap_or_default()
-                    .to_string();
-                let language = match ext.as_str() {
-                    "mma" => "mishima",
-                    "sgn" => "sangoma",
-                    _ => "other",
-                };
-                out.push(FileEntry {
-                    name: path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    path: format!(
-                        "{sub}/{}",
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or_default()
-                    ),
-                    language: language.to_string(),
-                });
-            }
+                    .to_string(),
+                path: rel,
+                language: language.to_string(),
+            });
         }
     }
     Json(out).into_response()
@@ -627,21 +631,68 @@ struct PathQuery {
     path: String,
 }
 
+/// Whether the workspace already holds any program, at any depth under
+/// `mishima/` or `sangoma/`.
+pub fn workspace_has_programs(workspace: &Path) -> bool {
+    let mut files = Vec::new();
+    for sub in ["mishima", "sangoma"] {
+        collect_files(&workspace.join(sub), &mut files);
+    }
+    files.iter().any(|p| {
+        matches!(p.extension().and_then(|e| e.to_str()), Some("mma") | Some("sgn"))
+    })
+}
+
+/// Every file under `dir`, at any depth. Dot-directories are skipped:
+/// `.heihachi/` holds the runtime record, which is not source.
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let hidden = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'));
+        if hidden {
+            continue;
+        }
+        if path.is_dir() {
+            collect_files(&path, out);
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+}
+
 /// Resolve a workspace-relative path, refusing anything that escapes it.
+///
+/// The path must be a file below `mishima/` or `sangoma/`, at any depth, so a
+/// project can keep one search per brief in `mishima/cues/`. Checked by
+/// component rather than by string: every component must be a plain name, so
+/// `..`, an absolute path, a drive prefix and a dot-directory are all refused.
 fn resolve(workspace: &Path, relative: &str) -> Option<PathBuf> {
-    let candidate = workspace.join(relative);
-    let allowed: HashSet<PathBuf> = ["mishima", "sangoma"]
-        .iter()
-        .map(|s| workspace.join(s))
-        .collect();
-    let parent = candidate.parent()?.to_path_buf();
-    if !allowed.contains(&parent) {
+    use std::path::Component;
+    let rel = Path::new(relative);
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(name) => {
+                let name = name.to_str()?;
+                if name.starts_with('.') {
+                    return None;
+                }
+                parts.push(name);
+            }
+            _ => return None,
+        }
+    }
+    // a root and at least a file name beneath it
+    if parts.len() < 2 || !["mishima", "sangoma"].contains(&parts[0]) {
         return None;
     }
-    if relative.contains("..") {
-        return None;
-    }
-    Some(candidate)
+    Some(parts.iter().fold(workspace.to_path_buf(), |p, c| p.join(c)))
 }
 
 async fn read_file(
@@ -889,6 +940,35 @@ mod tests {
         assert!(resolve(&ws, "../secrets.txt").is_none());
         assert!(resolve(&ws, "mishima/../../etc/passwd").is_none());
         assert!(resolve(&ws, "elsewhere/file.mma").is_none());
+        assert!(resolve(&ws, "mishima").is_none());
+        assert!(resolve(&ws, "/etc/passwd").is_none());
+        assert!(resolve(&ws, "C:/Windows/win.ini").is_none());
+        assert!(resolve(&ws, "mishima/.heihachi/runtime.json").is_none());
+    }
+
+    #[test]
+    fn a_workspace_with_any_nested_program_is_not_empty() {
+        let ws = std::env::temp_dir().join("hk_ws_programs_test");
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(ws.join("mishima").join("cues")).unwrap();
+        std::fs::create_dir_all(ws.join("sangoma")).unwrap();
+        // a non-program file does not count
+        std::fs::write(ws.join("sangoma").join("delivery.toml"), "").unwrap();
+        assert!(!workspace_has_programs(&ws));
+        std::fs::write(ws.join("mishima").join("cues").join("open.mma"), "").unwrap();
+        assert!(workspace_has_programs(&ws));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn nested_workspace_files_resolve() {
+        let ws = PathBuf::from("/workspace");
+        assert_eq!(
+            resolve(&ws, "mishima/cues/s01e01-cold-open.mma"),
+            Some(ws.join("mishima").join("cues").join("s01e01-cold-open.mma"))
+        );
+        assert!(resolve(&ws, "sangoma/cues/a/b.sgn").is_some());
+        assert!(resolve(&ws, "mishima/cues/../../../x.mma").is_none());
     }
 
     #[test]

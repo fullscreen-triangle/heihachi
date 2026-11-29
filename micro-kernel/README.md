@@ -8,6 +8,90 @@ and `sangoma` constructs new material against declared targets.
 
 ---
 
+## Heihachi Studio: the one-click application
+
+```powershell
+.\install-studio.ps1        # build, install, and put "Heihachi Studio" on the Desktop
+```
+
+Double-click **Heihachi Studio** and everything starts. The kernel binds loopback,
+generates a token and opens the browser with it, so there is nothing to pair. A
+second click finds the running studio and opens it again. Closing its window stops it.
+
+- **A DAW built on the kernel** (`daemon/src/daw/`). It imports stems at the
+  positions their DAW stamped on them (Broadcast Wave `TimeReference`). It has a
+  mixer with gain, pan, mute, solo and insert chains (EQ, compressor, saturation,
+  delay, reverb, width, limiter), buses by role, and a master. Renders are offline.
+  Every bounce is measured (levels, spectrum, stereo, BS.1770 loudness), checked
+  against the `.sgn` targets bound to it, and recorded in the runtime graph.
+- **A reference master.** A project can name a finished record to compare against.
+  It is measured once and cached, drawn as its own lane above the render, shown in
+  the mixer beside the master, and played with A/B at the same moment as the render.
+  The Sprech Funk project uses the released 2020 remaster. Its 50 stems cover the
+  first 2:57 of the record's 4:33.
+- **Arranged as the record.** On first open, a project is cut into clips where each
+  stem sounds, and the song's sections are read from which stems play together. Past
+  the stems' end, the record's bars are matched to the stem bars they repeat, and
+  clips are placed there. For Sprech Funk this rebuilds the song to bar 176 (4:03).
+  The last 21 bars, a pad outro, are in no stem, and the arrangement marks them as
+  reference only. `heihachi arrange <project> --dry-run` prints the arrangement.
+- **Tags: a knowledge graph of the DAW.** Every bus, track, clip and section becomes
+  a short document. [okgg](https://git.uni-greifswald.de/sachikonyk/conspirator/src/branch/main/okgg)
+  individuates the documents into witnessed values and concepts. Point at a clip or
+  section, or drag across bars, and the chat resolves what "this", "the hats in the
+  intro" or "the bass at bar 85" means. It names one class of parts, or declines with
+  the candidates when the pointer and the words disagree. The words you use are
+  recorded on what they resolved to. `heihachi tags <project> --resolve "words"`
+  prints a determination.
+- **Examples: show it what you mean.** Drop reference tracks (WAV, MP3, FLAC, OGG,
+  M4A) anywhere on the studio. In the Examples tab, drag across a waveform to mark a
+  region and name it ("drums alone", "kick"), tap K S H C P while it plays to mark
+  hits, or let Find hits suggest them. **Match my mix to this** compares the region,
+  or its hits, with a track, bus or the master over part of your song. It proposes
+  an EQ, a compressor and a width change, renders before and after, and plays you
+  the reference, yours, yours with the proposal and the whole mix with it. You
+  apply it, or ask the chat to. `heihachi hits <file>` lists suggested hits.
+- **Plans: loops with changes, pass after pass.** A `.plan` file in `plans/` names a
+  stretch of the song and a sequence of passes. Each pass renders that stretch with
+  its changes and loops it as many times as it asks. The changes are effects on
+  tracks, buses or the master, mutes, and gain or pan changes, for the whole pass or
+  `from` one moment `to` another. The passes play one after another without gaps.
+  Plans never change the mix. Open one and press **Play plan** (Ctrl+Enter), or ask
+  the chat to write and play one. `heihachi plan <project> <file> [--check]` does
+  the same from a terminal.
+
+  ```text
+  range 0:15 to 0:20
+  pass a delay on the hats
+    "the hats": delay beats 0.75 feedback 0.35 mix 0.3
+    play 4
+  pass the drum loop drops out
+    keep
+    old-funk-drum-loop-drums: mute from 0:17
+    play 4
+  ```
+- **Three columns, like VS Code with a chat.** On the left are the activity bar and
+  the explorer. In the middle is the chat, with any opened file as a tab beside it
+  (Monaco for `.sgn` and `.mma`, with the kernel's diagnostics as you type) and the
+  problems, margins and output panels below. On the right is the DAW: Arrange,
+  Mixer and Charts.
+- **An assistant that works in the project** (OpenAI or DeepSeek, through the kernel,
+  which holds the keys). It calls tools to read the session, files, measurements,
+  margins and the loudness timeline, to check programs, to render, and to play a
+  passage. A file write or mix patch shows an Approve card first, unless
+  "apply changes without asking" is ticked.
+- **Charts from [spectacular](https://github.com/fullscreen-triangle/spectacular/tree/rebuild)**:
+  linked, brushable views over a render's 100 ms frame table laid over the
+  reference's, and over the render history.
+
+Projects live in `Documents\Heihachi Studio\projects`. On first run, the Sprech Funk
+stems in `samples/` become a project. Keys are read from the environment, then
+`keys.env` in that folder, beside the exe, in `%USERPROFILE%\.heihachi\`, and
+finally `web/.env.local` in this checkout. Details are in
+[IMPLEMENTATION.md](IMPLEMENTATION.md#heihachi-studio).
+
+---
+
 ## The idea in one paragraph
 
 A conventional production tool stores state (which devices, what parameters) and

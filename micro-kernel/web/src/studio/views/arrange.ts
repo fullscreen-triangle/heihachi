@@ -1,0 +1,765 @@
+/**
+ * The arrangement: the whole song on one timeline, as the record plays it.
+ *
+ * At the top, the ruler and the song's sections; then the reference (the
+ * released master) and the latest rendered master, each with its short-term
+ * loudness; below, every track with its clips where they sound. Clips that
+ * repeat earlier stem bars carry a ↻; clips the record could not confirm are
+ * outlined dashed.
+ *
+ * Pointing: click a clip or a section to point at it, or drag across the
+ * tracks to point at a span of bars on those lanes. The chat sees what you
+ * point at, so "this" means it. Esc lets go.
+ *
+ * Looping: double-click a section (or press L) to loop it with the mix as it
+ * is now; the loop is shaded on the ruler and re-renders after every change.
+ */
+
+import { el, clear } from '../dom';
+import { targetOf, type Clip, type Section, type Track } from '../api';
+import type { Looper } from '../loop';
+import type { Player } from '../player';
+import type { Store } from '../store';
+import { button, type Tab } from '../workbench';
+
+const ROW = 36;
+const RULER = 22;
+const SECT = 22;
+const LANE = 56;
+const TOP = RULER + SECT;
+const TRACKS = TOP + 2 * LANE;
+
+const KIND_COLOUR: Record<string, string> = {
+  intro: '#6b7280',
+  build: '#3b82c4',
+  drop: '#d9534f',
+  break: '#3f9d6b',
+  outro: '#8b6bb8',
+  end: '#3a3a3a',
+};
+
+type Peaks = [number, number][];
+interface Overview {
+  peaks: Peaks | null;
+  loud: number[] | null;
+  rate: number;
+  offset: number;
+}
+
+interface Hit {
+  id: string;
+  kind: 'clip' | 'section';
+  label: string;
+  start: number;
+  end: number;
+  track?: Track;
+  clip?: Clip;
+}
+
+export class ArrangeTab implements Tab {
+  readonly id = 'arrange';
+  readonly title = 'Arrange';
+  readonly icon = 'arrange';
+  readonly pinned = true;
+  readonly el = el('div', { class: 'arrange' });
+  private heads = el('div', { class: 'arr-heads' });
+  private canvas = el('canvas', { class: 'arr-canvas' }) as HTMLCanvasElement;
+  private scroller = el('div', { class: 'arr-scroll' });
+  private zoomLabel = el('span', { class: 'muted' });
+  private status = el('span', { class: 'muted arr-status' });
+  private pointerChip = el('span', { class: 'arr-pointer' });
+  private tip = el('div', { class: 'arr-tip' });
+  private peaks = new Map<string, Peaks | 'loading' | 'failed'>();
+  private master: (Overview & { rev: string }) | null = null;
+  private ref: (Overview & { file: string }) | null = null;
+  private pxPerSec = 0;
+  private left = 0;
+  private drag: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  private unsubs: (() => void)[] = [];
+
+  constructor(private store: Store, private player: Player, private openPad?: () => void, private looper?: Looper) {
+    const view = el('div', { class: 'arr-view' }, [this.canvas, this.tip]);
+    this.scroller.append(el('div', { class: 'arr-body' }, [this.heads, view]));
+    const arrangeBtn = button('Arrange as the record', () => void this.arrange(), {
+      cls: 'btn small',
+      icon: 'arrange',
+      title: 'Read where each stem sounds, the song form, and what the record repeats past the stems; then rebuild the tags',
+    });
+    const bar = el('div', { class: 'arr-toolbar' }, [
+      button('−', () => this.zoom(1 / 1.5), { cls: 'btn small', title: 'Zoom out (Ctrl+wheel)' }),
+      button('+', () => this.zoom(1.5), { cls: 'btn small', title: 'Zoom in (Ctrl+wheel)' }),
+      button('Whole song', () => this.fit(), { cls: 'btn small' }),
+      this.zoomLabel,
+      this.pointerChip,
+      ...(this.openPad
+        ? [button('Pad', () => this.openPad?.(), { cls: 'btn small', icon: 'pad', title: 'Play effects on what you point at with the touchpad, and print them into the track' })]
+        : []),
+      el('span', { class: 'grow' }),
+      this.status,
+      arrangeBtn,
+    ]);
+    this.el.append(bar, this.scroller);
+
+    this.canvas.addEventListener('wheel', (e) => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+        const at = this.left + e.offsetX / this.pxPerSec;
+        this.pxPerSec = Math.min(400, Math.max(0.5, this.pxPerSec * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+        this.left = Math.max(0, at - e.offsetX / this.pxPerSec);
+        this.draw();
+      } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        e.preventDefault();
+        this.left = Math.max(0, this.left + (e.deltaX || e.deltaY) / this.pxPerSec);
+        this.draw();
+      }
+    }, { passive: false });
+    this.canvas.addEventListener('mousedown', (e) => {
+      // focus for Esc, without the browser scrolling the view under the pointer
+      // (that moved a double-click on a section onto the ruler)
+      e.preventDefault();
+      this.el.focus({ preventScroll: true });
+      if (e.button !== 0 || e.offsetY < TRACKS) return;
+      this.drag = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY };
+    });
+    this.canvas.addEventListener('mousemove', (e) => {
+      if (this.drag && (e.buttons & 1)) {
+        this.drag.x1 = e.offsetX;
+        this.drag.y1 = e.offsetY;
+        this.draw();
+        return;
+      }
+      this.hover(e);
+    });
+    this.canvas.addEventListener('mouseleave', () => (this.tip.style.display = 'none'));
+    this.canvas.addEventListener('mouseup', (e) => {
+      const d = this.drag;
+      this.drag = null;
+      if (d && Math.abs(d.x1 - d.x0) > 6) {
+        this.pointSpan(d);
+        return;
+      }
+      this.click(e);
+    });
+    this.canvas.addEventListener('dblclick', (e) => {
+      const t = this.left + e.offsetX / this.pxPerSec;
+      const sec = e.offsetY >= RULER && e.offsetY < TOP ? this.hitAt(e.offsetX, e.offsetY) : null;
+      if (sec && this.looper) {
+        const s = this.store.session?.sections?.find((x) => `section:${x.id}` === sec.id);
+        if (s) return void this.looper.toggle({ from: s.start_bar + 1, to: s.end_bar, label: s.name });
+      }
+      void this.player.playAt(t, e.offsetY < TOP + LANE && e.offsetY >= TOP ? 'reference' : 'render');
+    });
+    this.el.tabIndex = 0;
+    this.el.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.store.pointer) {
+        this.store.setPointer(null);
+        e.stopPropagation();
+      }
+    });
+
+    this.unsubs.push(
+      store.on('session', () => {
+        this.rebuild();
+        void this.loadRef();
+      }),
+      store.on('renders', () => {
+        void this.loadMaster();
+        this.rebuild();
+      }),
+      store.on('playhead', () => this.drawPlayhead()),
+      store.on('pointer', () => {
+        this.drawPointerChip();
+        this.draw();
+      }),
+      store.on('tags', () => this.draw()),
+      store.on('arrangement', () => this.drawStatus()),
+    );
+    this.looper?.onChange(() => this.draw());
+    new ResizeObserver(() => (this.pxPerSec ? this.draw() : this.fit())).observe(this.scroller);
+    this.rebuild();
+    this.drawPointerChip();
+    this.drawStatus();
+    void this.loadMaster();
+    void this.loadRef();
+  }
+
+  // ── geometry ────────────────────────────────────────────────────────
+
+  private get barFrames(): number {
+    const s = this.store.session!;
+    return ((4 * 60) / s.tempo) * s.sample_rate;
+  }
+
+  /** The bar a clip starts in, as the kernel computes it (a start a sample
+   * before a bar line belongs to that bar). */
+  private barOf(frame: number): number {
+    return Math.floor(frame / this.barFrames + 1e-3);
+  }
+
+  /** A clip's tag id, as the kernel writes it: clip:<track>@<bar>, with a
+   * suffix when two clips of a track start in one bar. */
+  private clipId(t: Track, c: Clip): string {
+    if (!t.clips?.length) return `track:${t.id}`;
+    const seen = new Map<number, number>();
+    for (const x of [...t.clips].sort((a, b) => a.start - b.start)) {
+      const bar = this.barOf(x.start);
+      const n = (seen.get(bar) ?? 0) + 1;
+      seen.set(bar, n);
+      if (x.start === c.start && x.source === c.source) return n === 1 ? `clip:${t.id}@${bar}` : `clip:${t.id}@${bar}.${n}`;
+    }
+    return `track:${t.id}`;
+  }
+
+  private hitAt(px: number, py: number): Hit | null {
+    const s = this.store.session;
+    if (!s || !this.pxPerSec) return null;
+    const t = this.left + px / this.pxPerSec;
+    const rate = s.sample_rate;
+    if (py >= RULER && py < TOP) {
+      const bs = this.store.barSeconds;
+      const sec = (s.sections ?? []).find((x) => t >= x.start_bar * bs && t < x.end_bar * bs);
+      return sec ? { id: `section:${sec.id}`, kind: 'section', label: sec.name, start: sec.start_bar * bs, end: sec.end_bar * bs } : null;
+    }
+    if (py < TRACKS) return null;
+    const tr = s.tracks[Math.floor((py - TRACKS) / ROW)];
+    if (!tr) return null;
+    for (const c of this.clipsOf(tr)) {
+      const a = c.start / rate;
+      const b = (c.start + c.length) / rate;
+      if (t >= a && t < b) {
+        const bar = this.barOf(c.start);
+        return {
+          id: this.clipId(tr, c),
+          kind: 'clip',
+          label: (() => {
+            const end = Math.max(bar + 1, Math.ceil((c.start + c.length) / this.barFrames));
+            return end <= bar + 1 ? `${tr.name} · bar ${bar + 1}` : `${tr.name} · bars ${bar + 1}–${end}`;
+          })(),
+          start: a,
+          end: b,
+          track: tr,
+          clip: c,
+        };
+      }
+    }
+    return null;
+  }
+
+  private clipsOf(t: Track): Clip[] {
+    return t.clips?.length ? t.clips : [{ start: t.offset, source: 0, length: t.frames }];
+  }
+
+  // ── pointing ────────────────────────────────────────────────────────
+
+  private click(e: MouseEvent) {
+    const t = this.left + e.offsetX / this.pxPerSec;
+    const y = e.offsetY;
+    if (y < RULER) return void this.player.seek(t);
+    const hit = this.hitAt(e.offsetX, y);
+    if (y >= TOP && y < TOP + LANE) return void this.player.playAt(t, 'reference');
+    if (y >= TOP + LANE && y < TRACKS) return void this.player.playAt(t, 'render');
+    if (hit?.kind === 'clip' && e.altKey && hit.track && hit.clip) {
+      // hear the track alone from the clicked point, as it sits in the song
+      // (its clips, whatever file they read from)
+      return void this.player.previewTrack(hit.track.id, t, Math.min(this.store.songLength(), t + 60));
+    }
+    if (hit) {
+      this.store.setPointer({ entities: [hit.id], start: hit.start, end: hit.end, tracks: hit.track ? [hit.track.id] : [], label: hit.label });
+      this.player.seek(hit.start);
+    } else {
+      this.store.setPointer(null);
+      this.player.seek(t);
+    }
+    this.el.focus({ preventScroll: true });
+  }
+
+  private pointSpan(d: { x0: number; y0: number; x1: number; y1: number }) {
+    const s = this.store.session!;
+    const a = this.left + Math.min(d.x0, d.x1) / this.pxPerSec;
+    const b = this.left + Math.max(d.x0, d.x1) / this.pxPerSec;
+    const r0 = Math.max(0, Math.floor((Math.min(d.y0, d.y1) - TRACKS) / ROW));
+    const r1 = Math.min(s.tracks.length - 1, Math.floor((Math.max(d.y0, d.y1) - TRACKS) / ROW));
+    const tracks = s.tracks.slice(r0, r1 + 1);
+    const bs = this.store.barSeconds;
+    const ba = Math.floor(a / bs) + 1;
+    const bb = Math.ceil(b / bs);
+    const who = tracks.length === 1 ? tracks[0].name : `${tracks.length} tracks`;
+    this.store.setPointer({ start: a, end: b, tracks: tracks.map((t) => t.id), label: `${who} · bars ${ba}–${bb}` });
+    this.el.focus({ preventScroll: true });
+  }
+
+  private drawPointerChip() {
+    clear(this.pointerChip);
+    const p = this.store.pointer;
+    if (!p) return;
+    const x = el('button', { class: 'chip-x', title: 'Stop pointing (Esc)' }, ['×']);
+    x.addEventListener('click', () => this.store.setPointer(null));
+    this.pointerChip.append(el('span', { class: 'chip' }, ['☞ ', p.label, x]));
+  }
+
+  private hover(e: MouseEvent) {
+    const hit = this.hitAt(e.offsetX, e.offsetY);
+    if (!hit) {
+      this.tip.style.display = 'none';
+      this.canvas.style.cursor = e.offsetY >= TRACKS ? 'crosshair' : 'text';
+      return;
+    }
+    this.canvas.style.cursor = 'pointer';
+    const tags = this.store.tagsOf(hit.id);
+    const ent = this.store.entity(hit.id);
+    clear(this.tip);
+    this.tip.append(el('div', { class: 'tip-title' }, [hit.label]));
+    if (hit.kind === 'section') {
+      const sec = this.store.session?.sections?.find((x) => `section:${x.id}` === hit.id);
+      if (sec) this.tip.append(el('div', { class: 'muted small' }, [this.sectionNote(sec)]));
+    }
+    if (tags.length) this.tip.append(el('div', { class: 'tip-tags' }, tags.slice(0, 14).map((t) => el('span', { class: 'tag' }, [t]))));
+    else if (ent) this.tip.append(el('div', { class: 'tip-tags' }, ent.words.slice(0, 10).map((t) => el('span', { class: 'tag dim' }, [t]))));
+    if (ent?.deposits.length) this.tip.append(el('div', { class: 'small' }, [`you call it: ${ent.deposits.join(', ')}`]));
+    this.tip.append(el('div', { class: 'muted small' }, [hit.kind === 'section' ? 'click to point at it · double-click to loop it' : 'click to point at it · Alt+click to hear the track alone']));
+    this.tip.style.display = 'block';
+    const vw = this.canvas.clientWidth;
+    this.tip.style.left = `${Math.min(e.offsetX + 14, vw - 260)}px`;
+    this.tip.style.top = `${e.offsetY + 14}px`;
+  }
+
+  private sectionNote(s: Section): string {
+    const a = this.store.arrangement;
+    if (s.source === 'reference') return 'Only the reference holds these bars: no stem plays them.';
+    if (s.source === 'repeat') {
+      const r = a?.repeats.find((x) => s.start_bar >= x.record_bars[0] && s.start_bar < x.record_bars[1]);
+      return r
+        ? `Repeats stem bars ${r.source_bars[0] + 1}–${r.source_bars[1]} (fit ${r.fit.toFixed(2)}; the stems fit their own bars at ${a?.own_fit_median.toFixed(2)}).`
+        : 'Repeats earlier stem bars.';
+    }
+    return `bars ${s.start_bar + 1}–${s.end_bar}`;
+  }
+
+  private drawStatus() {
+    const a = this.store.arrangement;
+    const busy = this.store.arranging;
+    if (busy) {
+      this.status.textContent = `${busy.what} ${Math.round(busy.fraction * 100)}%`;
+      return;
+    }
+    if (!a) {
+      this.status.textContent = 'not arranged yet';
+      return;
+    }
+    const un = a.unexplained.map(([x, y]) => `${x + 1}–${y}`).join(', ');
+    this.status.textContent = `${a.song_bars} bars · stems ${a.stem_bars} · ${a.repeats.length} repeat${a.repeats.length === 1 ? '' : 's'}${un ? ` · reference only: ${un}` : ''}`;
+  }
+
+  private async arrange() {
+    try {
+      await this.store.api.arrange();
+      this.store.arranging = { fraction: 0, what: 'starting' };
+      this.drawStatus();
+    } catch (e) {
+      this.store.say(`arrange: ${(e as Error).message}`, 'error');
+    }
+  }
+
+  /** Progress and results arrive as events; main.ts forwards them here. */
+  arrangeEvent(ev: { state: string; fraction?: number; what?: string; error?: string }) {
+    if (ev.state === 'progress' || ev.state === 'started') {
+      this.store.arranging = { fraction: ev.fraction ?? 0, what: ev.what ?? 'arranging' };
+    } else {
+      this.store.arranging = null;
+      if (ev.state === 'failed') this.store.say(`arrange failed: ${ev.error}`, 'error');
+    }
+    this.drawStatus();
+  }
+
+  // ── view ────────────────────────────────────────────────────────────
+
+  private zoom(f: number) {
+    this.pxPerSec = Math.min(400, Math.max(0.5, this.pxPerSec * f));
+    this.draw();
+  }
+
+  private fit() {
+    const len = Math.max(1, this.store.songLength());
+    const w = this.canvas.parentElement!.clientWidth;
+    if (!w) return;
+    this.pxPerSec = Math.max(0.5, (w - 12) / len);
+    this.left = 0;
+    this.draw();
+  }
+
+  private patchStrip(t: Track, field: 'mute' | 'solo') {
+    void this.store.api.patch([{ op: 'set', target: targetOf('track', t.id), field, value: !t[field] }]).then((s) => {
+      this.store.session = s;
+      this.store.emit('session');
+    });
+  }
+
+  private rebuild() {
+    clear(this.heads);
+    const s = this.store.session;
+    if (!s) return;
+    const len = this.store.songLength();
+    this.heads.append(
+      el('div', { class: 'arr-ruler-head', style: `height:${RULER}px` }, [
+        `${s.tempo} BPM · ${Math.floor(len / 60)}:${String(Math.round(len % 60)).padStart(2, '0')}`,
+      ]),
+      el('div', { class: 'arr-ruler-head', style: `height:${SECT}px` }, [`${s.sections?.length ?? 0} sections`]),
+    );
+    const ref = s.reference;
+    this.heads.append(
+      el('div', { class: 'arr-head lane ref', style: `height:${LANE}px`, title: ref?.file ?? 'No reference: set one from the Explorer' }, [
+        el('div', { class: 'arr-name' }, ['★ Reference']),
+        el('div', { class: 'muted small' }, [ref ? ref.name : 'none set']),
+      ]),
+      this.masterHead(),
+    );
+    let bus = '';
+    for (const t of s.tracks) {
+      const m = el('button', { class: `ms${t.mute ? ' on mute' : ''}`, title: 'Mute' }, ['M']);
+      const so = el('button', { class: `ms${t.solo ? ' on solo' : ''}`, title: 'Solo' }, ['S']);
+      m.addEventListener('click', () => this.patchStrip(t, 'mute'));
+      so.addEventListener('click', () => this.patchStrip(t, 'solo'));
+      const first = t.bus !== bus;
+      bus = t.bus;
+      this.heads.append(
+        el('div', { class: `arr-head${first ? ' bus-first' : ''}`, style: `height:${ROW}px;border-left-color:${t.colour}`, title: t.file }, [
+          el('div', { class: 'arr-name' }, [t.name]),
+          el('div', { class: 'arr-meta' }, [
+            el('span', { class: 'muted' }, [`${t.bus} · ${t.clips?.length ?? 1} clip${t.clips?.length === 1 ? '' : 's'} · ${t.gain_db >= 0 ? '+' : ''}${t.gain_db.toFixed(1)} dB`]),
+            el('span', { class: 'grow' }),
+            m,
+            so,
+          ]),
+        ]),
+      );
+    }
+    if (!this.pxPerSec) this.fit();
+    else this.draw();
+  }
+
+  /** The master lane's head: the render, and what it did not hear. */
+  private masterHead(): HTMLElement {
+    const rev = this.master?.rev;
+    const u = rev ? this.store.unheard(rev) : null;
+    const changes = Array.isArray(u) ? u : [];
+    const note = !rev
+      ? el('div', { class: 'muted small' }, ['not rendered yet: F5'])
+      : changes.length
+        ? el('div', { class: 'small warn', title: `${rev} does not have:\n· ${changes.slice(0, 30).join('\n· ')}${changes.length > 30 ? '\n…' : ''}` }, [
+            `${rev} · ${changes.length} change${changes.length === 1 ? '' : 's'} not heard: F5 or loop (L)`,
+          ])
+        : el('div', { class: 'muted small' }, [u === 'untracked' ? `${rev} · made before renders kept their mix` : rev]);
+    return el('div', { class: `arr-head lane master${changes.length ? ' stale' : ''}`, style: `height:${LANE}px` }, [
+      el('div', { class: 'arr-name' }, ['Master (render)']),
+      note,
+    ]);
+  }
+
+  private async loadMaster() {
+    const r = this.store.latest();
+    if (!r || this.master?.rev === r.revision) return;
+    const master = r.bounces.find((b) => b.kind === 'master');
+    this.master = { rev: r.revision, peaks: null, loud: null, rate: r.sample_rate, offset: 0 };
+    if (master?.file) {
+      this.store.api.peaks(`rev=${r.revision}&file=master.wav`).then((p) => {
+        if (this.master?.rev === r.revision) {
+          this.master.peaks = p.peaks;
+          this.draw();
+        }
+      }).catch(() => {});
+    }
+    this.store.api.frames(r.revision).then((f) => {
+      if (this.master?.rev === r.revision) {
+        this.master.loud = (f.short_term as number[]) ?? null;
+        this.draw();
+      }
+    }).catch(() => {});
+    this.rebuild();
+  }
+
+  private async loadRef() {
+    const s = this.store.session;
+    const r = s?.reference;
+    if (!s || !r) {
+      this.ref = null;
+      return;
+    }
+    if (this.ref?.file === r.file) return;
+    this.ref = { file: r.file, peaks: null, loud: null, rate: r.sample_rate, offset: r.offset / s.sample_rate };
+    this.store.api.peaks('reference=true').then((p) => {
+      if (this.ref?.file === r.file) {
+        this.ref.peaks = p.peaks;
+        this.draw();
+      }
+    }).catch(() => {});
+    this.store.api.referenceFrames().then((f) => {
+      if (this.ref?.file === r.file) {
+        this.ref.loud = (f.short_term as number[]) ?? null;
+        this.draw();
+      }
+    }).catch(() => {});
+    this.fit();
+  }
+
+  /** Peaks belong to a file: a track whose file changed (a swing, a pad
+   * print) is drawn from its new file, not from what was cached for its id. */
+  private peakKey(t: Track): string {
+    return `${t.id}|${t.file}`;
+  }
+
+  private ensurePeaks(t: Track) {
+    const k = this.peakKey(t);
+    if (this.peaks.has(k)) return;
+    this.peaks.set(k, 'loading');
+    this.store.api.peaks(`track=${encodeURIComponent(t.id)}`)
+      .then((p) => {
+        this.peaks.set(k, p.peaks);
+        this.draw();
+      })
+      .catch(() => this.peaks.set(k, 'failed'));
+  }
+
+  /** A waveform from 1024-frame (min, max) buckets, between x0 and x1;
+   * `start` is where the file's frame 0 sits on the song timeline. */
+  private wave(g: CanvasRenderingContext2D, p: Peaks, rate: number, start: number, top: number, h: number, x0: number, x1: number, colour: string) {
+    const per = 1024 / rate;
+    const mid = top + h / 2;
+    const amp = h / 2 - 3;
+    g.fillStyle = colour;
+    for (let px = Math.floor(x0); px < x1; px++) {
+      const sec = this.left + px / this.pxPerSec - start;
+      const i0 = Math.floor(sec / per);
+      const i1 = Math.max(i0 + 1, Math.floor((sec + 1 / this.pxPerSec) / per));
+      let lo = 0;
+      let hi = 0;
+      for (let k = Math.max(0, i0); k < i1 && k < p.length; k++) {
+        lo = Math.min(lo, p[k][0]);
+        hi = Math.max(hi, p[k][1]);
+      }
+      g.fillRect(px, mid - hi * amp, 1, Math.max(1, (hi - lo) * amp));
+    }
+  }
+
+  private overview(g: CanvasRenderingContext2D, o: Overview | null, top: number, w: number, label: string, colour: string, loudColour: string) {
+    g.fillStyle = '#181818';
+    g.fillRect(0, top, w, LANE);
+    g.strokeStyle = '#2c2c2c';
+    g.beginPath();
+    g.moveTo(0, top + LANE - 0.5);
+    g.lineTo(w, top + LANE - 0.5);
+    g.stroke();
+    if (!o) return;
+    const x = (sec: number) => (sec - this.left) * this.pxPerSec;
+    if (o.peaks) this.wave(g, o.peaks, o.rate, o.offset, top + 2, LANE - 4, Math.max(0, x(o.offset)), w, colour);
+    if (o.loud) {
+      // −40 … 0 LUFS across the lane height
+      g.strokeStyle = loudColour;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      let started = false;
+      const right = this.left + w / this.pxPerSec;
+      for (let k = 0; k < o.loud.length; k++) {
+        const sec = o.offset + (k + 1) * 0.1;
+        if (sec < this.left || sec > right) continue;
+        const y = top + LANE - 3 - ((Math.max(-40, o.loud[k]) + 40) / 40) * (LANE - 6);
+        if (!started) {
+          g.moveTo(x(sec), y);
+          started = true;
+        } else g.lineTo(x(sec), y);
+      }
+      g.stroke();
+      g.lineWidth = 1;
+    }
+    g.fillStyle = loudColour;
+    g.fillText(label, 6, top + 12);
+  }
+
+  private draw() {
+    const s = this.store.session;
+    const view = this.canvas.parentElement!;
+    const w = view.clientWidth || 800;
+    const rows = s?.tracks.length ?? 0;
+    const h = TRACKS + rows * ROW;
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = w * dpr;
+    this.canvas.height = h * dpr;
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+    const g = this.canvas.getContext('2d')!;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#1e1e1e';
+    g.fillRect(0, 0, w, h);
+    this.zoomLabel.textContent = `${this.pxPerSec.toFixed(1)} px/s`;
+    if (!s || !this.pxPerSec) return;
+    const rate = s.sample_rate;
+    const x = (sec: number) => (sec - this.left) * this.pxPerSec;
+    const right = this.left + w / this.pxPerSec;
+    g.font = '11px system-ui, sans-serif';
+    const bs = this.store.barSeconds;
+
+    // bars, with a label every few
+    let every = 1;
+    while (bs * every * this.pxPerSec < 44) every *= 2;
+    for (let b = Math.floor(this.left / bs / every) * every; b * bs < right; b += every) {
+      const px = x(b * bs);
+      g.strokeStyle = b % (every * 4) === 0 ? '#3a3a3a' : '#2a2a2a';
+      g.beginPath();
+      g.moveTo(px + 0.5, RULER);
+      g.lineTo(px + 0.5, h);
+      g.stroke();
+      g.fillStyle = '#9d9d9d';
+      g.fillText(String(b + 1), px + 3, 15);
+    }
+
+    // sections
+    const ptr = this.store.pointer;
+    for (const sec of s.sections ?? []) {
+      const a = x(sec.start_bar * bs);
+      const b = x(sec.end_bar * bs);
+      if (b < 0 || a > w) continue;
+      const col = KIND_COLOUR[sec.kind] ?? '#555';
+      g.fillStyle = col + (sec.source === 'reference' ? '30' : '90');
+      g.fillRect(a + 1, RULER + 2, Math.max(1, b - a - 2), SECT - 4);
+      if (sec.source === 'reference') {
+        g.setLineDash([3, 3]);
+        g.strokeStyle = col;
+        g.strokeRect(a + 1.5, RULER + 2.5, Math.max(1, b - a - 3), SECT - 5);
+        g.setLineDash([]);
+      }
+      const selected = ptr?.entities?.includes(`section:${sec.id}`);
+      if (selected) {
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 2;
+        g.strokeRect(a + 1, RULER + 1, Math.max(1, b - a - 2), SECT - 2);
+        g.lineWidth = 1;
+      }
+      g.save();
+      g.beginPath();
+      g.rect(a, RULER, b - a, SECT);
+      g.clip();
+      g.fillStyle = '#f0f0f0';
+      g.fillText(`${sec.source === 'repeat' ? '↻ ' : ''}${sec.name}`, a + 5, RULER + 15);
+      g.restore();
+      // a faint wash of the section's colour behind the tracks
+      g.fillStyle = col + '0c';
+      g.fillRect(a, TRACKS, b - a, h - TRACKS);
+    }
+
+    const loop = this.looper?.span;
+    if (loop) {
+      const a = x(loop[0]);
+      const b = x(loop[1]);
+      g.fillStyle = '#3fb3a855';
+      g.fillRect(a, 0, b - a, RULER);
+      g.fillStyle = '#3fb3a812';
+      g.fillRect(a, TOP, b - a, h - TOP);
+      g.strokeStyle = '#3fb3a8';
+      g.beginPath();
+      g.moveTo(a + 0.5, 0);
+      g.lineTo(a + 0.5, h);
+      g.moveTo(b - 0.5, 0);
+      g.lineTo(b - 0.5, h);
+      g.stroke();
+      g.fillStyle = '#bff3ee';
+      g.fillText(`⟳ ${this.looper?.updating ? 'rendering…' : 'loop'}`, a + 4, 15);
+    }
+
+    this.overview(g, this.ref, TOP, w, 'reference · short-term LUFS', '#6f6448', '#e2b53e');
+    this.overview(g, this.master, TOP + LANE, w, this.master ? `render ${this.master.rev} · short-term LUFS` : 'render (F5)', '#5a5a5a', '#e05a3c');
+
+    const arr = this.store.arrangement;
+    const undetermined = (t: Track, c: Clip) => {
+      const bar = this.barOf(c.start);
+      return arr?.repeats.some((r) => bar >= r.record_bars[0] && bar < r.record_bars[1] && r.undetermined.includes(t.id)) ?? false;
+    };
+    const repeated = (c: Clip) => {
+      const bar = this.barOf(c.start);
+      return arr?.repeats.some((r) => bar >= r.record_bars[0] && bar < r.record_bars[1]) ?? false;
+    };
+    const busOf = new Map(s.buses.map((b) => [b.id, b]));
+    const anySolo = s.tracks.some((u) => u.solo) || s.buses.some((b) => b.solo);
+    s.tracks.forEach((t, i) => {
+      const top = TRACKS + i * ROW;
+      g.fillStyle = i % 2 ? '#202020a0' : '#232323a0';
+      g.fillRect(0, top, w, ROW);
+      const bus = busOf.get(t.bus);
+      const dim = t.mute || !!bus?.mute || (anySolo && !t.solo && !bus?.solo);
+      const p = this.peaks.get(this.peakKey(t));
+      for (const c of this.clipsOf(t)) {
+        const a = c.start / rate;
+        const b = (c.start + c.length) / rate;
+        if (b < this.left || a > right) continue;
+        const x0 = Math.max(0, x(a));
+        const x1 = Math.min(w, x(b));
+        const id = this.clipId(t, c);
+        const sel = ptr?.entities?.includes(id) || ptr?.entities?.includes(`track:${t.id}`);
+        g.globalAlpha = dim ? 0.35 : 1;
+        g.fillStyle = t.colour + (sel ? '70' : '38');
+        g.fillRect(x0, top + 2, Math.max(1, x1 - x0), ROW - 4);
+        const unsure = repeated(c) && undetermined(t, c);
+        if (unsure) g.setLineDash([4, 3]);
+        g.strokeStyle = sel ? '#ffffff' : t.colour;
+        g.lineWidth = sel ? 2 : 1;
+        g.strokeRect(x0 + 0.5, top + 2.5, Math.max(1, x1 - x0 - 1), ROW - 5);
+        g.lineWidth = 1;
+        g.setLineDash([]);
+        if (p === undefined) this.ensurePeaks(t);
+        if (Array.isArray(p)) this.wave(g, p, rate, (c.start - c.source) / rate, top + 4, ROW - 8, x0, x1, t.colour);
+        g.globalAlpha = 1;
+        if (x1 - x0 > 40) {
+          g.save();
+          g.beginPath();
+          g.rect(x0, top, x1 - x0, ROW);
+          g.clip();
+          g.fillStyle = '#e6e6e6';
+          g.fillText(`${repeated(c) ? '↻ ' : ''}${t.name}`, x0 + 5, top + 13);
+          g.restore();
+        }
+      }
+    });
+
+    // what the user points at: a span across lanes
+    if (ptr && ptr.start !== undefined && !ptr.entities?.length) {
+      const a = x(ptr.start);
+      const b = x(ptr.end ?? ptr.start);
+      const rowsOf = (ptr.tracks ?? []).map((id) => s.tracks.findIndex((t) => t.id === id)).filter((r) => r >= 0);
+      const r0 = rowsOf.length ? Math.min(...rowsOf) : 0;
+      const r1 = rowsOf.length ? Math.max(...rowsOf) : s.tracks.length - 1;
+      g.fillStyle = 'rgba(120,180,255,0.14)';
+      g.fillRect(a, TRACKS + r0 * ROW, b - a, (r1 - r0 + 1) * ROW);
+      g.strokeStyle = 'rgba(120,180,255,0.9)';
+      g.strokeRect(a + 0.5, TRACKS + r0 * ROW + 0.5, b - a - 1, (r1 - r0 + 1) * ROW - 1);
+    }
+    if (this.drag) {
+      const d = this.drag;
+      g.fillStyle = 'rgba(120,180,255,0.12)';
+      g.fillRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1), Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
+    }
+    this.drawPlayhead();
+  }
+
+  private drawPlayhead() {
+    const view = this.canvas.parentElement!;
+    let line = view.querySelector('.playhead') as HTMLElement | null;
+    if (!line) {
+      line = el('div', { class: 'playhead' });
+      view.append(line);
+    }
+    const px = (this.store.playhead - this.left) * this.pxPerSec;
+    line.style.transform = `translateX(${px}px)`;
+    line.style.display = px < 0 || px > view.clientWidth ? 'none' : 'block';
+    if (this.store.playing && px > view.clientWidth * 0.92) {
+      this.left = this.store.playhead - (view.clientWidth * 0.1) / this.pxPerSec;
+      this.draw();
+    }
+  }
+
+  onShow(): void {
+    if (!this.pxPerSec) this.fit();
+    else this.draw();
+  }
+
+  dispose(): void {
+    this.unsubs.forEach((u) => u());
+  }
+}

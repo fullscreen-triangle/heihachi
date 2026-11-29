@@ -1,0 +1,2311 @@
+//! Heihachi Studio: the one-click application.
+//!
+//! `heihachi` with no arguments (or `heihachi studio`) runs everything: it
+//! finds or creates the studio home, opens the last project (importing the
+//! bundled stems on first run), restores the runtime graph, reads the
+//! assistant keys, binds loopback, and opens the browser on the embedded
+//! IDE with the pairing token already in hand. A second launch finds the
+//! running instance and just opens the browser on it.
+//!
+//! Everything below `/api/app` and `/api/assist` is the studio; the kernel's
+//! own routes (`/api/check`, `/api/run`, `/api/graph`, `/ws`, ...) are
+//! merged in unchanged, so the IDE is one origin with one token.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+
+use crate::assist::{self, Assist, Message};
+use crate::daw::render::{self, Keep, RenderReport};
+use crate::daw::session::{Insert, Session, Strip};
+use crate::daw::{import, list_projects, targets, Project};
+use crate::graph::{Kind, Runtime, Value};
+use crate::integrations::ollama::{parse_term_map, PROMPT as DISTINCTIONS_PROMPT};
+use crate::server::{self, AppState, ServerMessage};
+use crate::studio::Studio;
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../web/dist"]
+struct Assets;
+
+pub struct App {
+    pub core: Arc<AppState>,
+    pub home: PathBuf,
+    pub projects_root: PathBuf,
+    pub project: RwLock<Option<Project>>,
+    pub assist: Assist,
+    pub rendering: AtomicBool,
+    pub last_progress: Mutex<Option<serde_json::Value>>,
+    pub arranging: AtomicBool,
+    /// A tags rebuild is scheduled (deposits are batched into one rebuild).
+    pub tags_pending: AtomicBool,
+}
+
+// ── launch ─────────────────────────────────────────────────────────────
+
+pub struct LaunchOptions {
+    pub home: Option<PathBuf>,
+    pub port: u16,
+    pub open_browser: bool,
+    pub token: String,
+}
+
+pub fn default_home() -> PathBuf {
+    if let Ok(h) = std::env::var("HEIHACHI_HOME") {
+        return PathBuf::from(h);
+    }
+    directories::UserDirs::new()
+        .and_then(|u| u.document_dir().map(|d| d.join("Heihachi Studio")))
+        .unwrap_or_else(|| PathBuf::from("Heihachi Studio"))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Instance {
+    port: u16,
+    token: String,
+    pid: u32,
+}
+
+fn instance_file(home: &Path) -> PathBuf {
+    home.join(".heihachi").join("studio.json")
+}
+
+fn url_for(port: u16, token: &str) -> String {
+    format!("http://127.0.0.1:{port}/#t={token}")
+}
+
+pub fn open_browser(url: &str) {
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = r {
+        eprintln!("  could not open a browser ({e}); open the address above by hand");
+    }
+}
+
+/// A running instance for this home, if one answers with its token.
+async fn running_instance(home: &Path) -> Option<Instance> {
+    let text = std::fs::read_to_string(instance_file(home)).ok()?;
+    let inst: Instance = serde_json::from_str(&text).ok()?;
+    let ok = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}/api/app/info", inst.port))
+        .bearer_auth(&inst.token)
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+    ok.then_some(inst)
+}
+
+/// The development checkout this binary was built from, if it is still
+/// there: its stems seed the first project.
+fn checkout() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+/// First run: a project from the bundled Sprech Funk stems, with the
+/// targets and searches written for them; or an empty project.
+fn seed(projects_root: &Path) -> Result<String, String> {
+    let stems = checkout().join("samples").join("NEONLIGHT-SPRECH FUNK_Remix Stems");
+    if stems.is_dir() {
+        let (session, report) =
+            import::import_folder(&stems, "sprechfunk-remix", 174.0, &[], Some("DSCOPE004"))?;
+        let dir = projects_root.join("sprechfunk-remix");
+        Project::create(&dir, session)?;
+        let src = checkout().join("projects").join("sprechfunk-remix").join("workspace");
+        for sub in ["sangoma", "mishima"] {
+            if let Ok(rd) = std::fs::read_dir(src.join(sub)) {
+                for f in rd.flatten() {
+                    let _ = std::fs::copy(f.path(), dir.join(sub).join(f.file_name()));
+                }
+            }
+        }
+        println!(
+            "  seeded      sprechfunk-remix ({} stems, {} placed by their BWF time reference, reference: the 2020 remaster)",
+            report.imported, report.positioned_by_bext
+        );
+        return Ok("sprechfunk-remix".into());
+    }
+    let session = Session {
+        name: "untitled".into(),
+        sample_rate: 48_000,
+        tempo: 120.0,
+        tracks: Vec::new(),
+        buses: Vec::new(),
+        master: Strip::default(),
+        tail_seconds: 4.0,
+        reference: None,
+        sections: Vec::new(),
+    };
+    Project::create(&projects_root.join("untitled"), session)?;
+    Ok("untitled".into())
+}
+
+fn last_project_file(home: &Path) -> PathBuf {
+    home.join(".heihachi").join("last_project")
+}
+
+pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
+    let home = opts.home.unwrap_or_else(default_home);
+    let projects_root = home.join("projects");
+    std::fs::create_dir_all(&projects_root)?;
+    std::fs::create_dir_all(home.join(".heihachi"))?;
+
+    if let Some(inst) = running_instance(&home).await {
+        println!("  Heihachi Studio is already running on port {}; opening it.", inst.port);
+        if opts.open_browser {
+            open_browser(&url_for(inst.port, &inst.token));
+        }
+        return Ok(());
+    }
+
+    if list_projects(&projects_root).is_empty() {
+        if let Err(e) = seed(&projects_root) {
+            eprintln!("  could not seed a first project: {e}");
+        }
+    }
+    let wanted = std::fs::read_to_string(last_project_file(&home)).unwrap_or_default();
+    let names = list_projects(&projects_root);
+    let name = if names.contains(&wanted.trim().to_string()) {
+        wanted.trim().to_string()
+    } else {
+        names.first().cloned().unwrap_or_default()
+    };
+    let project = if name.is_empty() {
+        None
+    } else {
+        match Project::open(&projects_root.join(&name)) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("  could not open project {name}: {e}");
+                None
+            }
+        }
+    };
+
+    let (runtime, restored) = match crate::persist::load(&home) {
+        Some(snap) => {
+            let rt = Runtime::restore(snap);
+            let n = rt.node_count();
+            (rt, n)
+        }
+        None => (Runtime::new(), 0),
+    };
+    let (tx, _rx) = broadcast::channel(512);
+    let core = Arc::new(AppState {
+        token: opts.token.clone(),
+        runtime: Mutex::new(runtime),
+        studio: Mutex::new(Studio::new()),
+        ollama: crate::integrations::ollama::Ollama::new(
+            crate::integrations::ollama::DEFAULT_ENDPOINT,
+            "llama3.2",
+        ),
+        workspace: home.clone(),
+        tx,
+        backend_resolution: 1e-9,
+        fl_link: crate::integrations::fl_control::FlLink::disconnected(),
+        plugin_dirs: crate::integrations::clap_host::standard_dirs(),
+    });
+    let assist = Assist::load(&assist::key_files(&home));
+    let app = Arc::new(App {
+        core,
+        home: home.clone(),
+        projects_root,
+        project: RwLock::new(project),
+        assist,
+        rendering: AtomicBool::new(false),
+        last_progress: Mutex::new(None),
+        arranging: AtomicBool::new(false),
+        tags_pending: AtomicBool::new(false),
+    });
+
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await {
+        Ok(l) => l,
+        Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?,
+    };
+    let port = listener.local_addr()?.port();
+    let inst = Instance { port, token: opts.token.clone(), pid: std::process::id() };
+    std::fs::write(instance_file(&home), serde_json::to_vec(&inst)?)?;
+
+    let url = url_for(port, &opts.token);
+    println!();
+    println!("  Heihachi Studio");
+    println!("  ───────────────────────────────────────────────");
+    println!("  open        http://127.0.0.1:{port}/");
+    println!("  home        {}", home.display());
+    println!("  project     {}", if name.is_empty() { "(none)" } else { &name });
+    println!("  record      {restored} nodes restored");
+    for p in app.assist.providers() {
+        println!(
+            "  {:<11} {}",
+            p.id,
+            if p.available { format!("key found ({})", p.key_source.unwrap_or_default()) } else { "no key".into() }
+        );
+    }
+    println!("  ───────────────────────────────────────────────");
+    println!("  Close this window to stop the studio.");
+    println!();
+    if opts.open_browser {
+        open_browser(&url);
+    }
+
+    {
+        let app = Arc::clone(&app);
+        tokio::spawn(async move {
+            if let Some((r, _)) = reference_measurements(&app).await {
+                println!("  reference   {} measured", r.name);
+            }
+        });
+    }
+    prepare_project(Arc::clone(&app)).await;
+    let router = Router::new().merge(server::router(Arc::clone(&app.core))).merge(router(app));
+    axum::serve(listener, router).await?;
+    Ok(())
+}
+
+// ── routing ────────────────────────────────────────────────────────────
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/api/app/info", get(info))
+        .route("/api/app/projects", get(projects))
+        .route("/api/app/projects/open", post(open_project))
+        .route("/api/app/projects/import", post(import_project))
+        .route("/api/app/tree", get(tree))
+        .route("/api/app/file", get(read_file).put(write_file))
+        .route("/api/app/session", get(get_session).put(put_session))
+        .route("/api/app/session/patch", post(patch_session))
+        .route("/api/app/render", post(start_render))
+        .route("/api/app/render/status", get(render_status))
+        .route("/api/app/renders", get(renders))
+        .route("/api/app/frames", get(frames))
+        .route("/api/app/margins", get(current_margins))
+        .route("/api/app/peaks", get(peaks))
+        .route("/api/app/pad/source", get(pad_source))
+        .route("/api/app/pad/bed", get(pad_bed))
+        .route("/api/app/pad/print", post(pad_print).layer(axum::extract::DefaultBodyLimit::max(256 << 20)))
+        .route("/api/app/pad/undo", post(pad_undo))
+        .route("/api/app/pad/history", get(pad_history))
+        .route("/api/app/browse", get(browse))
+        .route("/media/stem/:id", get(media_stem))
+        .route("/media/bounce/:rev/:file", get(media_bounce))
+        .route("/media/reference", get(media_reference))
+        .route("/api/app/reference", get(get_reference).post(set_reference))
+        .route("/api/app/reference/frames", get(reference_frames))
+        .route("/api/app/examples", get(list_examples).post(add_example).layer(axum::extract::DefaultBodyLimit::max(1 << 30)))
+        .route("/api/app/examples/:slug/notes", axum::routing::put(save_example_notes))
+        .route("/api/app/examples/:slug/delete", post(delete_example))
+        .route("/api/app/examples/:slug/peaks", get(example_peaks))
+        .route("/api/app/examples/:slug/hits", post(example_hits))
+        .route("/api/app/examples/:slug/profile", post(example_profile))
+        .route("/api/app/match", post(match_example))
+        .route("/media/example/:slug", get(media_example))
+        .route("/api/app/plan/check", post(check_plan))
+        .route("/api/app/plan/render", post(render_plan))
+        .route("/media/plan/:slug/:file", get(media_plan))
+        .route("/api/app/arrange", post(start_arrange))
+        .route("/api/app/arrangement", get(get_arrangement))
+        .route("/api/app/tags", get(get_tags))
+        .route("/api/app/tags/build", post(build_tags))
+        .route("/api/app/tags/resolve", post(resolve_tags))
+        .route("/api/app/tags/deposit", post(deposit_tags))
+        .route("/api/assist/providers", get(providers))
+        .route("/api/assist/models", get(models))
+        .route("/api/assist/chat", post(chat))
+        .fallback(assets)
+        .with_state(app)
+}
+
+#[derive(Deserialize, Default)]
+struct TokenQuery {
+    t: Option<String>,
+}
+
+fn ok(app: &App, headers: &HeaderMap, q: Option<&str>) -> bool {
+    let header = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    match header.or(q) {
+        Some(t) => server::constant_time_eq(t.trim(), &app.core.token),
+        None => false,
+    }
+}
+
+fn err(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+fn denied() -> Response {
+    err(StatusCode::UNAUTHORIZED, "token missing or rejected; open the studio from its own window")
+}
+
+macro_rules! guard {
+    ($app:expr, $headers:expr) => {
+        if !ok(&$app, &$headers, None) {
+            return denied();
+        }
+    };
+}
+
+// ── static assets ──────────────────────────────────────────────────────
+
+async fn assets(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let (file, path) = match Assets::get(path) {
+        Some(f) if !path.is_empty() => (f, path),
+        _ => match Assets::get("index.html") {
+            Some(f) => (f, "index.html"),
+            None => return err(StatusCode::NOT_FOUND, "the web app is not built into this binary"),
+        },
+    };
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let cache = if path == "index.html" { "no-cache" } else { "public, max-age=31536000, immutable" };
+    Response::builder()
+        .header(header::CONTENT_TYPE, mime.as_ref())
+        .header(header::CACHE_CONTROL, cache)
+        .body(Body::from(file.data.into_owned()))
+        .unwrap()
+}
+
+// ── info and projects ──────────────────────────────────────────────────
+
+async fn info(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "home": app.home.display().to_string(),
+        "project": project.as_ref().map(|p| p.name.clone()),
+        "projects": list_projects(&app.projects_root),
+        "providers": app.assist.providers(),
+        "rendering": app.rendering.load(Ordering::SeqCst),
+    }))
+    .into_response()
+}
+
+async fn projects(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    Json(list_projects(&app.projects_root)).into_response()
+}
+
+#[derive(Deserialize)]
+struct OpenRequest {
+    name: String,
+}
+
+async fn open_project(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<OpenRequest>) -> Response {
+    guard!(app, headers);
+    if !list_projects(&app.projects_root).contains(&body.name) {
+        return err(StatusCode::NOT_FOUND, format!("no project {:?}", body.name));
+    }
+    match Project::open(&app.projects_root.join(&body.name)) {
+        Ok(p) => {
+            let _ = std::fs::write(last_project_file(&app.home), &body.name);
+            *app.project.write().await = Some(p);
+            broadcast(&app, serde_json::json!({ "kind": "project", "name": body.name }));
+            prepare_project(Arc::clone(&app)).await;
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportRequest {
+    folder: String,
+    name: String,
+    #[serde(default = "default_tempo")]
+    tempo: f64,
+    #[serde(default)]
+    exclude: Vec<String>,
+    /// A file name fragment: that file becomes the reference master.
+    #[serde(default)]
+    reference: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_tempo() -> f64 {
+    120.0
+}
+
+async fn import_project(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<ImportRequest>) -> Response {
+    guard!(app, headers);
+    let name = crate::daw::session::slug(&body.name);
+    let dir = app.projects_root.join(&name);
+    if dir.exists() {
+        return err(StatusCode::CONFLICT, format!("a project named {name} already exists"));
+    }
+    let folder = PathBuf::from(body.folder.trim().trim_matches('"'));
+    let result = tokio::task::spawn_blocking(move || {
+        let (session, report) = import::import_folder(&folder, &name, body.tempo, &body.exclude, body.reference.as_deref())?;
+        let p = Project::create(&dir, session)?;
+        Ok::<_, String>((p, report))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match result {
+        Ok((p, report)) => {
+            let _ = std::fs::write(last_project_file(&app.home), &p.name);
+            let name = p.name.clone();
+            *app.project.write().await = Some(p);
+            broadcast(&app, serde_json::json!({ "kind": "project", "name": name }));
+            Json(serde_json::json!({ "name": name, "report": report })).into_response()
+        }
+        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct BrowseQuery {
+    #[serde(default)]
+    path: String,
+}
+
+/// A folder listing for the import dialog: subfolders, and how many WAV
+/// files the folder holds. Read-only.
+async fn browse(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<BrowseQuery>) -> Response {
+    guard!(app, headers);
+    let path = if q.path.trim().is_empty() {
+        directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from("/"))
+    } else {
+        PathBuf::from(q.path.trim())
+    };
+    let Ok(rd) = std::fs::read_dir(&path) else {
+        return err(StatusCode::NOT_FOUND, format!("cannot read {}", path.display()));
+    };
+    let mut dirs = Vec::new();
+    let mut wavs = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with('.') {
+            continue;
+        }
+        if p.is_dir() {
+            dirs.push(n);
+        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("wav")) {
+            wavs += 1;
+        }
+    }
+    dirs.sort_by_key(|d| d.to_lowercase());
+    Json(serde_json::json!({
+        "path": path.display().to_string(),
+        "parent": path.parent().map(|p| p.display().to_string()),
+        "dirs": dirs,
+        "wavs": wavs,
+    }))
+    .into_response()
+}
+
+// ── files ──────────────────────────────────────────────────────────────
+
+const TEXT: &[&str] = &["sgn", "mma", "plan", "json", "md", "txt", "toml"];
+
+/// A path inside the project, refusing escapes, dot-entries and non-text.
+fn project_path(dir: &Path, rel: &str) -> Option<PathBuf> {
+    let mut out = dir.to_path_buf();
+    let mut n = 0;
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(s) => {
+                let s = s.to_str()?;
+                if s.starts_with('.') {
+                    return None;
+                }
+                out.push(s);
+                n += 1;
+            }
+            _ => return None,
+        }
+    }
+    let ext = out.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+    (n > 0 && TEXT.contains(&ext.as_str())).then_some(out)
+}
+
+#[derive(Serialize)]
+struct Node {
+    name: String,
+    path: String,
+    dir: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<Node>,
+}
+
+fn walk(root: &Path, dir: &Path) -> Vec<Node> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<Node> = rd
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| {
+            let p = e.path();
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            let is_dir = p.is_dir();
+            Node {
+                name: e.file_name().to_string_lossy().into_owned(),
+                path: rel,
+                dir: is_dir,
+                children: if is_dir { walk(root, &p) } else { Vec::new() },
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.dir.cmp(&a.dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
+
+async fn tree(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    let Some(p) = project.as_ref() else { return Json(Vec::<Node>::new()).into_response() };
+    Json(walk(&p.dir, &p.dir)).into_response()
+}
+
+#[derive(Deserialize)]
+struct PathQuery {
+    path: String,
+}
+
+async fn read_file(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<PathQuery>) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(path) = project_path(&p.dir, &q.path) else { return err(StatusCode::BAD_REQUEST, "not a text file in this project") };
+    match std::fs::read_to_string(&path) {
+        Ok(source) => Json(serde_json::json!({ "path": q.path, "source": source })).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct WriteRequest {
+    path: String,
+    source: String,
+}
+
+async fn write_file(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<WriteRequest>) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(path) = project_path(&p.dir, &body.path) else { return err(StatusCode::BAD_REQUEST, "not a text file in this project") };
+    if body.path == "session.json" {
+        if let Err(e) = serde_json::from_str::<Session>(&body.source) {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, format!("session.json: {e}"));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&path, &body.source) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    if body.path == "session.json" {
+        if let Ok(fresh) = Project::open(&p.dir) {
+            *p = fresh;
+        }
+        broadcast(&app, serde_json::json!({ "kind": "session" }));
+    }
+    broadcast(&app, serde_json::json!({ "kind": "file", "path": body.path }));
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+// ── session ────────────────────────────────────────────────────────────
+
+async fn get_session(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    match project.as_ref() {
+        Some(p) => Json(&p.session).into_response(),
+        None => err(StatusCode::CONFLICT, "no project open"),
+    }
+}
+
+async fn put_session(State(app): State<Arc<App>>, headers: HeaderMap, Json(session): Json<Session>) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    p.session = session;
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+/// One change to the session, as the assistant proposes and the mixer sends.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PatchOp {
+    Set { target: String, field: String, value: serde_json::Value },
+    Insert { target: String, effect: serde_json::Value, index: Option<usize> },
+    UpdateInsert { target: String, index: usize, effect: serde_json::Value },
+    RemoveInsert { target: String, index: usize },
+}
+
+fn strip_mut<'a>(s: &'a mut Session, target: &str) -> Result<&'a mut Strip, String> {
+    if target == "master" {
+        return Ok(&mut s.master);
+    }
+    if let Some(id) = target.strip_prefix("track:") {
+        return s.tracks.iter_mut().find(|t| t.id == id).map(|t| &mut t.strip).ok_or(format!("no track {id:?}"));
+    }
+    if let Some(id) = target.strip_prefix("bus:") {
+        return s.buses.iter_mut().find(|b| b.id == id).map(|b| &mut b.strip).ok_or(format!("no bus {id:?}"));
+    }
+    Err(format!("target {target:?}: write master, track:<id> or bus:<id>"))
+}
+
+fn insert_from(v: &serde_json::Value) -> Result<Insert, String> {
+    serde_json::from_value::<Insert>(v.clone()).map_err(|e| format!("effect: {e}"))
+}
+
+pub fn apply_patch(s: &mut Session, ops: &[PatchOp]) -> Result<(), String> {
+    for op in ops {
+        match op {
+            PatchOp::Set { target, field, value } => {
+                let st = strip_mut(s, target)?;
+                match field.as_str() {
+                    "gain_db" => st.gain_db = value.as_f64().ok_or("gain_db needs a number")?.clamp(-96.0, 24.0),
+                    "pan" => st.pan = value.as_f64().ok_or("pan needs a number")?.clamp(-1.0, 1.0),
+                    "mute" => st.mute = value.as_bool().ok_or("mute needs true or false")?,
+                    "solo" => st.solo = value.as_bool().ok_or("solo needs true or false")?,
+                    f => return Err(format!("field {f:?}: one of gain_db, pan, mute, solo")),
+                }
+            }
+            PatchOp::Insert { target, effect, index } => {
+                let ins = insert_from(effect)?;
+                let st = strip_mut(s, target)?;
+                let i = index.unwrap_or(st.inserts.len()).min(st.inserts.len());
+                st.inserts.insert(i, ins);
+            }
+            PatchOp::UpdateInsert { target, index, effect } => {
+                let ins = insert_from(effect)?;
+                let st = strip_mut(s, target)?;
+                let slot = st.inserts.get_mut(*index).ok_or(format!("{target} has no insert {index}"))?;
+                *slot = ins;
+            }
+            PatchOp::RemoveInsert { target, index } => {
+                let st = strip_mut(s, target)?;
+                if *index >= st.inserts.len() {
+                    return Err(format!("{target} has no insert {index}"));
+                }
+                st.inserts.remove(*index);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct PatchRequest {
+    ops: Vec<PatchOp>,
+}
+
+async fn patch_session(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<PatchRequest>) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    // all or nothing: apply to a copy, keep it only if every op applied
+    let mut next = p.session.clone();
+    if let Err(e) = apply_patch(&mut next, &body.ops) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, e);
+    }
+    p.session = next;
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    Json(&p.session).into_response()
+}
+
+// ── arrangement and tags ───────────────────────────────────────────────
+
+/// A project that has never been arranged is arranged (when it has a
+/// reference, or stems that were exported whole); one without tags gets them;
+/// one without a plans/ folder gets one, with an example.
+async fn prepare_project(app: Arc<App>) {
+    if let Some(p) = app.project.read().await.as_ref() {
+        write_example_plan(&p.dir, &p.session);
+    }
+    let (needs_arrange, needs_tags) = {
+        let project = app.project.read().await;
+        let Some(p) = project.as_ref() else { return };
+        let arranged = !p.session.sections.is_empty() || p.session.tracks.iter().any(|t| !t.clips.is_empty());
+        (!arranged && !p.session.tracks.is_empty(), crate::daw::tags::load(&p.dir).is_none())
+    };
+    if needs_arrange {
+        spawn_arrange(app);
+    } else if needs_tags {
+        tokio::spawn(async move {
+            rebuild_tags(&app).await;
+        });
+    }
+}
+
+/// Arrange the open project in the background, then rebuild its tags.
+/// Returns false when an arrangement is already running.
+fn spawn_arrange(app: Arc<App>) -> bool {
+    if app.arranging.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    tokio::spawn(async move {
+        let snapshot = app.project.read().await.as_ref().map(|p| (p.session.clone(), p.dir.clone()));
+        let Some((mut session, dir)) = snapshot else {
+            app.arranging.store(false, Ordering::SeqCst);
+            return;
+        };
+        broadcast(&app, serde_json::json!({ "kind": "arrange", "state": "started" }));
+        let progress_app = Arc::clone(&app);
+        let result = tokio::task::spawn_blocking(move || {
+            let mut last = std::time::Instant::now();
+            crate::daw::arrange::arrange(&mut session, |f, what| {
+                if last.elapsed().as_millis() > 200 || f >= 1.0 {
+                    last = std::time::Instant::now();
+                    broadcast(&progress_app, serde_json::json!({ "kind": "arrange", "state": "progress", "fraction": f, "what": what }));
+                }
+            })
+            .map(|a| (session, a))
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("arranging panicked: {e}")));
+        match result {
+            Ok((arranged, a)) => {
+                {
+                    let mut project = app.project.write().await;
+                    if let Some(p) = project.as_mut().filter(|p| p.dir == dir) {
+                        let backup = dir.join("session.before-arrange.json");
+                        if !backup.exists() {
+                            let _ = std::fs::copy(Project::session_path(&dir), &backup);
+                        }
+                        // take the clips, sections and order; keep any mix
+                        // change made while the stems were being read
+                        let mut tracks = Vec::new();
+                        for t in &arranged.tracks {
+                            if let Some(mut cur) = p.session.tracks.iter().find(|x| x.id == t.id).cloned() {
+                                cur.clips = t.clips.clone();
+                                tracks.push(cur);
+                            }
+                        }
+                        for t in &p.session.tracks {
+                            if !tracks.iter().any(|x| x.id == t.id) {
+                                tracks.push(t.clone());
+                            }
+                        }
+                        p.session.tracks = tracks;
+                        p.session.sections = arranged.sections.clone();
+                        if let Err(e) = p.save() {
+                            broadcast(&app, serde_json::json!({ "kind": "arrange", "state": "failed", "error": e }));
+                        }
+                    }
+                }
+                let _ = crate::daw::arrange::save(&dir, &a);
+                broadcast(&app, serde_json::json!({ "kind": "session" }));
+                broadcast(&app, serde_json::json!({ "kind": "arrange", "state": "done", "summary": arrangement_summary(&a) }));
+                rebuild_tags(&app).await;
+            }
+            Err(e) => broadcast(&app, serde_json::json!({ "kind": "arrange", "state": "failed", "error": e })),
+        }
+        app.arranging.store(false, Ordering::SeqCst);
+    });
+    true
+}
+
+/// The arrangement without its per-bar statistics.
+fn arrangement_summary(a: &crate::daw::arrange::Arrangement) -> serde_json::Value {
+    serde_json::json!({
+        "bar_frames": a.bar_frames,
+        "song_bars": a.song_bars,
+        "stem_bars": a.stem_bars,
+        "sections": a.sections,
+        "repeats": a.repeats,
+        "unexplained": a.unexplained,
+        "own_fit_median": a.own_fit_median,
+        "explained_threshold": a.explained_threshold,
+        "clips": a.clips,
+        "seconds": a.seconds,
+    })
+}
+
+async fn rebuild_tags(app: &Arc<App>) -> Option<crate::daw::tags::Graph> {
+    let (session, dir) = app.project.read().await.as_ref().map(|p| (p.session.clone(), p.dir.clone()))?;
+    broadcast(app, serde_json::json!({ "kind": "tags", "state": "building" }));
+    let g = tokio::task::spawn_blocking(move || {
+        let arr = crate::daw::arrange::load(&dir).unwrap_or_default();
+        let g = crate::daw::tags::build(&dir, &session, &arr);
+        let _ = crate::daw::tags::save(&dir, &g);
+        g
+    })
+    .await
+    .ok()?;
+    broadcast(app, serde_json::json!({ "kind": "tags", "state": "built", "stats": g.stats, "note": g.note }));
+    Some(g)
+}
+
+/// Rebuild the tags a moment after the last deposit, once.
+fn schedule_tags(app: &Arc<App>) {
+    if app.tags_pending.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        app.tags_pending.store(false, Ordering::SeqCst);
+        rebuild_tags(&app).await;
+    });
+}
+
+async fn start_arrange(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    match app.project.read().await.as_ref() {
+        None => return err(StatusCode::CONFLICT, "no project open"),
+        Some(p) => {
+            // arranging reads every stem as a song-aligned file; derived files
+            // (a swing, a pad print) are laid out by their clips instead
+            let derived = crate::daw::pad::laid_out_by_clips(&p.session);
+            if !derived.is_empty() {
+                return err(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "{} track(s) play derived files laid out by their clips ({}{}), and they are already arranged. Arranging reads stems as song-aligned files and would misplace them; to re-arrange the original stems, restore a session saved before they were derived.",
+                        derived.len(),
+                        derived.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+                        if derived.len() > 3 { ", ..." } else { "" }
+                    ),
+                );
+            }
+        }
+    }
+    if !spawn_arrange(Arc::clone(&app)) {
+        return err(StatusCode::CONFLICT, "an arrangement is already running");
+    }
+    Json(serde_json::json!({ "started": true })).into_response()
+}
+
+async fn get_arrangement(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let dir = match app.project.read().await.as_ref() {
+        Some(p) => p.dir.clone(),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    match crate::daw::arrange::load(&dir) {
+        Some(a) => Json(arrangement_summary(&a)).into_response(),
+        None => Json(serde_json::json!({ "arranging": app.arranging.load(Ordering::SeqCst), "sections": [] })).into_response(),
+    }
+}
+
+async fn get_tags(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let dir = match app.project.read().await.as_ref() {
+        Some(p) => p.dir.clone(),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    match crate::daw::tags::load(&dir) {
+        Some(g) => Json(g).into_response(),
+        None => err(StatusCode::NOT_FOUND, "no tags yet"),
+    }
+}
+
+async fn build_tags(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    match rebuild_tags(&app).await {
+        Some(g) => Json(serde_json::json!({ "stats": g.stats, "note": g.note })).into_response(),
+        None => err(StatusCode::CONFLICT, "no project open"),
+    }
+}
+
+#[derive(Deserialize)]
+struct ResolveRequest {
+    words: String,
+    #[serde(default)]
+    pointer: crate::daw::tags::Pointer,
+    #[serde(default)]
+    guess: Vec<String>,
+    /// Deposit the new words of a convergent determination (default yes).
+    #[serde(default = "yes")]
+    deposit: bool,
+}
+
+async fn resolve_tags(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<ResolveRequest>) -> Response {
+    guard!(app, headers);
+    let (session, dir) = match app.project.read().await.as_ref() {
+        Some(p) => (p.session.clone(), p.dir.clone()),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    let Some(g) = crate::daw::tags::load(&dir) else { return err(StatusCode::NOT_FOUND, "no tags yet: arrange the project or build its tags") };
+    let mut det = crate::daw::tags::resolve(&g, &session, &body.words, &body.pointer, &body.guess);
+    if body.deposit {
+        crate::daw::tags::deposit_resolution(&dir, &g, &mut det, &body.words);
+        if !det.deposited.is_empty() {
+            schedule_tags(&app);
+        }
+    }
+    // the entities themselves, so a caller need not fetch the graph
+    let detail = |ids: &[String]| -> Vec<serde_json::Value> {
+        ids.iter()
+            .filter_map(|id| g.entities.iter().find(|e| &e.id == id))
+            .map(|e| serde_json::json!({ "id": e.id, "kind": e.kind, "label": e.label, "bars": [e.start_bar + 1, e.end_bar], "words": e.words, "called": e.deposits }))
+            .collect()
+    };
+    let class = detail(&det.class);
+    let classes: Vec<Vec<serde_json::Value>> = det.classes.iter().map(|c| detail(c)).collect();
+    Json(serde_json::json!({ "determination": det, "class": class, "classes": classes })).into_response()
+}
+
+#[derive(Deserialize)]
+struct DepositRequest {
+    entity: String,
+    words: String,
+    #[serde(default)]
+    retract: bool,
+}
+
+async fn deposit_tags(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<DepositRequest>) -> Response {
+    guard!(app, headers);
+    let dir = match app.project.read().await.as_ref() {
+        Some(p) => p.dir.clone(),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    let words = crate::daw::tags::tokens(&body.words);
+    if words.is_empty() {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "no words to deposit");
+    }
+    if let Some(g) = crate::daw::tags::load(&dir) {
+        if !g.entities.iter().any(|e| e.id == body.entity) {
+            return err(StatusCode::NOT_FOUND, format!("no entity {}", body.entity));
+        }
+    }
+    match crate::daw::tags::deposit(&dir, &body.entity, &words, if body.retract { "retract" } else { "user" }) {
+        Ok(d) => {
+            schedule_tags(&app);
+            Json(d).into_response()
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// ── examples: reference audio, annotated ───────────────────────────────
+
+async fn project_dir(app: &App) -> Option<(Session, PathBuf)> {
+    app.project.read().await.as_ref().map(|p| (p.session.clone(), p.dir.clone()))
+}
+
+async fn list_examples(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    Json(crate::daw::examples::list(&dir)).into_response()
+}
+
+#[derive(Deserialize)]
+struct AddExample {
+    name: String,
+}
+
+async fn add_example(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<AddExample>, body: axum::body::Bytes) -> Response {
+    guard!(app, headers);
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    let name = q.name.clone();
+    match tokio::task::spawn_blocking(move || crate::daw::examples::import(&dir, &name, &body)).await {
+        Ok(Ok(ex)) => {
+            broadcast(&app, serde_json::json!({ "kind": "examples" }));
+            broadcast(&app, serde_json::json!({ "kind": "file" }));
+            Json(ex).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::UNPROCESSABLE_ENTITY, format!("{}: {e}", q.name)),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct NotesBody {
+    regions: Vec<crate::daw::examples::Region>,
+    hits: Vec<crate::daw::examples::Hit>,
+}
+
+async fn save_example_notes(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    Json(body): Json<NotesBody>,
+) -> Response {
+    guard!(app, headers);
+    if !crate::daw::examples::safe_slug(&slug) {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(mut ex) = crate::daw::examples::load(&dir, &slug) else { return err(StatusCode::NOT_FOUND, "no such example") };
+    ex.notes.regions = body.regions;
+    ex.notes.hits = body.hits;
+    ex.notes.hits.sort_by(|a, b| a.t.total_cmp(&b.t));
+    match crate::daw::examples::save_notes(&dir, &slug, &ex.notes) {
+        Ok(()) => {
+            broadcast(&app, serde_json::json!({ "kind": "examples", "slug": slug }));
+            Json(ex).into_response()
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn delete_example(State(app): State<Arc<App>>, headers: HeaderMap, axum::extract::Path(slug): axum::extract::Path<String>) -> Response {
+    guard!(app, headers);
+    if !crate::daw::examples::safe_slug(&slug) {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    match crate::daw::examples::remove(&dir, &slug) {
+        Ok(()) => {
+            broadcast(&app, serde_json::json!({ "kind": "examples" }));
+            broadcast(&app, serde_json::json!({ "kind": "file" }));
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Err(e) => err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+async fn example_peaks(State(app): State<Arc<App>>, headers: HeaderMap, axum::extract::Path(slug): axum::extract::Path<String>) -> Response {
+    guard!(app, headers);
+    if !crate::daw::examples::safe_slug(&slug) {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    let path = crate::daw::examples::decoded(&dir, &slug);
+    let r = tokio::task::spawn_blocking(move || {
+        let frames = hound::WavReader::open(&path).map(|r| r.duration() as usize).map_err(|e| e.to_string())?;
+        let per = (frames / 8000).max(128);
+        render::peaks(&path, per).map(|p| (per, p))
+    })
+    .await;
+    match r {
+        Ok(Ok((per, peaks))) => Json(serde_json::json!({ "per": per, "peaks": peaks })).into_response(),
+        Ok(Err(e)) => err(StatusCode::NOT_FOUND, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn media_example(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    Query(q): Query<TokenQuery>,
+    req: Request,
+) -> Response {
+    if !ok(&app, req.headers(), q.t.as_deref()) {
+        return denied();
+    }
+    if !crate::daw::examples::safe_slug(&slug) {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    serve_file(crate::daw::examples::decoded(&dir, &slug), req).await
+}
+
+#[derive(Deserialize)]
+struct Span {
+    start: f64,
+    end: f64,
+}
+
+async fn example_hits(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    Json(span): Json<Span>,
+) -> Response {
+    guard!(app, headers);
+    if !crate::daw::examples::safe_slug(&slug) {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    let path = crate::daw::examples::decoded(&dir, &slug);
+    let r = tokio::task::spawn_blocking(move || {
+        crate::daw::examples::read_stereo(&path).map(|(a, rate)| crate::daw::examples::suggest_hits(&a, rate, span.start, span.end))
+    })
+    .await;
+    match r {
+        Ok(Ok(h)) => Json(h).into_response(),
+        Ok(Err(e)) => err(StatusCode::NOT_FOUND, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// What part of an example a profile reads: a region, the hits of one
+/// label (within the region, if one is named), or a span.
+#[derive(Deserialize, Default, Clone)]
+struct Pick {
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    hits: Option<String>,
+    #[serde(default)]
+    start: Option<f64>,
+    #[serde(default)]
+    end: Option<f64>,
+}
+
+fn reference_windows(ex: &crate::daw::examples::Example, pick: &Pick) -> Result<(Vec<(f64, f64)>, String, (f64, f64)), String> {
+    let region = match &pick.region {
+        Some(id) => Some(ex.notes.regions.iter().find(|r| &r.id == id || r.label == *id).ok_or(format!("no region {id} in {}", ex.slug))?),
+        None => None,
+    };
+    let span = region.map(|r| (r.start, r.end)).or(pick.start.zip(pick.end));
+    if let Some(label) = &pick.hits {
+        let w = crate::daw::examples::hit_windows(&ex.notes.hits, label, span);
+        if w.is_empty() {
+            return Err(format!("no {label} hits marked{} in {}", region.map_or(String::new(), |r| format!(" in {:?}", r.label)), ex.slug));
+        }
+        let a = w.first().map_or(0.0, |x| x.0);
+        let b = w.last().map_or(0.0, |x| x.1);
+        return Ok((w, format!("the {label} hits{}", region.map_or(String::new(), |r| format!(" in {:?}", r.label))), span.unwrap_or((a, b))));
+    }
+    match span {
+        Some((a, b)) if b > a => Ok((vec![(a, b)], region.map_or(format!("{a:.1}–{b:.1} s"), |r| format!("{:?}{}", r.label, if r.alone { " (alone)" } else { "" })), (a, b))),
+        _ => Err("name a region, hits, or a start and end".into()),
+    }
+}
+
+async fn example_profile(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    Json(pick): Json<Pick>,
+) -> Response {
+    guard!(app, headers);
+    if !crate::daw::examples::safe_slug(&slug) {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(ex) = crate::daw::examples::load(&dir, &slug) else { return err(StatusCode::NOT_FOUND, "no such example") };
+    let r = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let (windows, what, _) = reference_windows(&ex, &pick)?;
+        let (a, rate) = crate::daw::examples::read_stereo(&crate::daw::examples::decoded(&dir, &slug))?;
+        Ok(serde_json::json!({ "what": what, "bands": crate::daw::examples::BANDS, "profile": crate::daw::examples::profile(&a, rate, &windows) }))
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => err(StatusCode::UNPROCESSABLE_ENTITY, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct MatchRequest {
+    example: String,
+    #[serde(flatten)]
+    pick: Pick,
+    /// track:<id>, bus:<id> or master
+    target: String,
+    /// The part of the song to match, in seconds.
+    from: f64,
+    to: f64,
+}
+
+/// Match part of the session to an annotated example: profile both, propose
+/// inserts, render with them, and measure again. Nothing is applied.
+async fn match_example(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<MatchRequest>) -> Response {
+    guard!(app, headers);
+    if !crate::daw::examples::safe_slug(&body.example) {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let Some((session, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(ex) = crate::daw::examples::load(&dir, &body.example) else { return err(StatusCode::NOT_FOUND, "no such example") };
+    if body.to <= body.from {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "the range ends before it starts");
+    }
+    let started = std::time::Instant::now();
+    let r = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        use crate::daw::examples as exm;
+        let (windows, what, span) = reference_windows(&ex, &body.pick)?;
+        let (ref_audio, ref_rate) = exm::read_stereo(&exm::decoded(&dir, &ex.slug))?;
+        let reference = exm::profile(&ref_audio, ref_rate, &windows);
+        let rate = session.sample_rate;
+        let len = body.to - body.from;
+        let solo = exm::alone(&session, &body.target)?;
+        let before_audio = exm::render_part(&solo, body.from, body.to)?;
+        let mut notes = Vec::new();
+        // our windows: the same kind of hits in our part, or all of it
+        let our_windows = match &body.pick.hits {
+            Some(label) => {
+                let found: Vec<exm::Hit> = exm::suggest_hits(&before_audio, rate, 0.0, len).into_iter().filter(|h| &h.label == label).collect();
+                if found.is_empty() {
+                    notes.push(format!("no {label} hits were found in your part, so all of it was compared"));
+                    vec![(0.0, len)]
+                } else {
+                    notes.push(format!("{} {label} hits found in your part", found.len()));
+                    exm::hit_windows(&found, label, None)
+                }
+            }
+            None => vec![(0.0, len)],
+        };
+        let before = exm::profile(&before_audio, rate, &our_windows);
+        if before.rms_db < -80.0 {
+            return Err(format!("{} is silent between {} and {}: choose where it plays", body.target, crate::daw::plan::clock(body.from), crate::daw::plan::clock(body.to)));
+        }
+        let alone = body.pick.region.as_ref().and_then(|id| ex.notes.regions.iter().find(|r| &r.id == id || &r.label == id)).is_some_and(|r| r.alone || r.label.contains("alone"));
+        if !alone && body.pick.hits.is_none() {
+            notes.push("the reference region is a full mix, so its shape is the whole mix's, not one part's; a region where the part plays alone, or its hits, compare more closely".into());
+        }
+        let proposal = exm::propose(&body.target, &before, &reference, rate);
+        notes.extend(proposal.notes.clone());
+        let after_session = exm::with_inserts(&solo, &body.target, &proposal.inserts);
+        let after_audio = exm::render_part(&after_session, body.from, body.to)?;
+        let after = exm::profile(&after_audio, rate, &our_windows);
+        let mix_after = exm::render_part(&exm::with_inserts(&session, &body.target, &proposal.inserts), body.from, body.to)?;
+
+        // what to hear: the reference, yours before and after, and the mix after
+        let slug = format!("match-{}", ex.slug);
+        let folder = dir.join("bounces").join("plans").join(&slug);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let (ra, rb) = ((span.0 * ref_rate as f64) as usize, ((span.1 * ref_rate as f64) as usize).min(ref_audio.len() / 2));
+        render::write_wav(&folder.join("1-reference.wav"), ref_rate, &ref_audio[2 * ra.min(rb)..2 * rb])?;
+        render::write_wav(&folder.join("2-before.wav"), rate, &before_audio)?;
+        render::write_wav(&folder.join("3-after.wav"), rate, &after_audio)?;
+        render::write_wav(&folder.join("4-mix-after.wav"), rate, &mix_after)?;
+        let pass = |i: usize, name: &str, file: &str| {
+            serde_json::json!({ "index": i, "name": name, "start": body.from, "end": body.to, "play": 2, "changes": [], "url": format!("/media/plan/{slug}/{file}"), "measurements": [] })
+        };
+        let d0 = exm::distance(&before.bands, &reference.bands);
+        let d1 = exm::distance(&after.bands, &reference.bands);
+        Ok(serde_json::json!({
+            "example": ex.slug,
+            "what": what,
+            "target": body.target,
+            "from": body.from,
+            "to": body.to,
+            "bands": exm::BANDS,
+            "reference": reference,
+            "before": before,
+            "after": after,
+            "distance_before": d0,
+            "distance_after": d1,
+            "ops": proposal.ops,
+            "notes": notes,
+            "audition": {
+                "name": format!("{} against {}", body.target, what),
+                "slug": slug,
+                "notes": [],
+                "seconds": 0,
+                "passes": [
+                    pass(0, &format!("the reference: {what}"), "1-reference.wav"),
+                    pass(1, "yours as it is", "2-before.wav"),
+                    pass(2, "yours with the proposal", "3-after.wav"),
+                    pass(3, "the whole mix with the proposal", "4-mix-after.wav"),
+                ],
+            },
+        }))
+    })
+    .await;
+    match r {
+        Ok(Ok(mut v)) => {
+            v["seconds"] = serde_json::json!(started.elapsed().as_secs_f64());
+            Json(v).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::UNPROCESSABLE_ENTITY, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+// ── plans ──────────────────────────────────────────────────────────────
+
+/// A first plan, written once into a project's plans/ folder.
+fn write_example_plan(dir: &Path, s: &Session) {
+    let plans = dir.join("plans");
+    if plans.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&plans);
+    let has = |id: &str| s.tracks.iter().any(|t| t.id == id);
+    let body = if has("djembe-drums") && has("old-funk-drum-loop-drums") {
+        r#"-- A plan: hear part of the song under changes, one pass after another.
+-- Press Play plan (or ask the chat to play it). Each pass is rendered with
+-- its changes and played as many times as it says, one after another.
+--
+-- Between 0:15 and 0:20 the hats, the funk drum loop and the radio voice
+-- play. The djembe does not play there: it plays from 1:29.7 to 1:49 and
+-- again from 2:57.9, so its pass loops at 1:30 instead.
+
+plan hats, drums and the djembe
+range 0:15 to 0:20          -- the loop (m:ss, seconds, or bars: range bars 12-15)
+preroll 2s                  -- rendered first, so reverbs and delays are running
+
+pass as it is
+  play 2
+
+pass a delay on the hats
+  "the hats": delay beats 0.75 feedback 0.35 mix 0.3
+  play 4
+
+pass the drum loop drops out
+  keep                                   -- start from the previous pass
+  old-funk-drum-loop-drums: mute from 0:17
+  play 4
+
+pass a room on the drum loop instead
+  old-funk-drum-loop-drums: reverb size 0.75 damping 0.4 mix 0.35
+  master: limiter ceiling_db -1 input_db 3
+  play 4
+
+pass the djembe, dry then in a room
+  range 1:30 to 1:35
+  djembe-drums: reverb size 0.7 mix 0.4 from 1:32.5
+  play 4
+"#
+        .to_string()
+    } else {
+        r#"-- A plan: hear part of the song under changes, one pass after another.
+-- range <start> to <end>     the loop (m:ss, seconds, or `bars 12-15`)
+-- pass <name>                one variation; `play 4` loops it four times
+--   <track id | bus <id> | master | "the hats">: <change> [from <time>] [to <time>]
+--   changes: mute, solo, gain -6, pan -0.5, or an effect with parameters:
+--            eq, compressor, saturate, delay, reverb, width, limiter
+--   keep                     start from the previous pass's changes
+
+range 0:00 to 0:08
+
+pass as it is
+  play 2
+"#
+        .to_string()
+    };
+    let _ = std::fs::write(plans.join("example.plan"), body);
+}
+
+#[derive(Deserialize)]
+struct PlanRequest {
+    source: String,
+}
+
+async fn check_plan(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<PlanRequest>) -> Response {
+    guard!(app, headers);
+    let (session, dir) = match app.project.read().await.as_ref() {
+        Some(p) => (p.session.clone(), p.dir.clone()),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    let graph = crate::daw::tags::load(&dir);
+    let (plan, result) = crate::daw::plan::parse(&body.source, &session, graph.as_ref());
+    let summary = plan.as_ref().map(|p| crate::daw::plan::describe(p, &session)).unwrap_or_default();
+    let seconds: f64 = plan.as_ref().map_or(0.0, |p| p.passes.iter().map(|x| (x.end - x.start) * x.play.max(1) as f64).sum());
+    Json(serde_json::json!({ "accepted": result.accepted, "diagnostics": result.diagnostics, "declarations": [], "summary": summary, "seconds": seconds })).into_response()
+}
+
+/// Render every pass of a plan and measure it. The page plays them.
+async fn render_plan(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<PlanRequest>) -> Response {
+    guard!(app, headers);
+    let (session, dir) = match app.project.read().await.as_ref() {
+        Some(p) => (p.session.clone(), p.dir.clone()),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    let graph = crate::daw::tags::load(&dir);
+    let (plan, result) = crate::daw::plan::parse(&body.source, &session, graph.as_ref());
+    let Some(plan) = plan else {
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "error": "the plan has errors", "diagnostics": result.diagnostics }))).into_response();
+    };
+    let started = std::time::Instant::now();
+    let app2 = Arc::clone(&app);
+    let out = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let slug = crate::daw::session::slug(&plan.name);
+        let folder = dir.join("bounces").join("plans").join(&slug);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let rate = session.sample_rate as f64;
+        let lines = crate::daw::plan::describe(&plan, &session);
+        let mut passes = Vec::new();
+        let mut notes = Vec::new();
+        for (k, pass) in plan.passes.iter().enumerate() {
+            broadcast(&app2, serde_json::json!({ "kind": "plan", "state": "rendering", "pass": k, "of": plan.passes.len(), "name": pass.name }));
+            let variant = crate::daw::plan::apply(&session, pass);
+            let (a, b) = ((pass.start * rate) as u64, (pass.end * rate) as u64);
+            let (audio, n) = crate::daw::render::render_range(&variant, a, b, (plan.preroll * rate) as u64)?;
+            notes.extend(n);
+            let file = format!("pass-{}.wav", k + 1);
+            let path = folder.join(&file);
+            crate::daw::render::write_wav(&path, session.sample_rate, &audio)?;
+            let summary = crate::integrations::analysis::analyse(&path);
+            let keep = ["loudness.integrated", "loudness.short_term_max", "loudness.true_peak", "level.peak", "level.crest", "spectrum.centroid", "spectrum.low_ratio", "stereo.correlation"];
+            let ms: Vec<_> = summary.measurements.into_iter().filter(|m| keep.contains(&m.channel.as_str())).collect();
+            passes.push(serde_json::json!({
+                "index": k,
+                "name": pass.name,
+                "start": pass.start,
+                "end": pass.end,
+                "play": pass.play,
+                "changes": pass.changes.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
+                "summary": lines.get(k),
+                "url": format!("/media/plan/{slug}/{file}"),
+                "measurements": ms,
+            }));
+        }
+        let report = serde_json::json!({ "name": plan.name, "slug": slug, "passes": passes, "notes": notes, "diagnostics": result.diagnostics });
+        let _ = std::fs::write(folder.join("plan.json"), serde_json::to_vec_pretty(&report).unwrap_or_default());
+        Ok(report)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("plan render panicked: {e}")));
+    match out {
+        Ok(mut report) => {
+            report["seconds"] = serde_json::json!(started.elapsed().as_secs_f64());
+            broadcast(&app, serde_json::json!({ "kind": "plan", "state": "rendered", "name": report["name"] }));
+            Json(report).into_response()
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn media_plan(
+    State(app): State<Arc<App>>,
+    axum::extract::Path((slug, file)): axum::extract::Path<(String, String)>,
+    Query(q): Query<TokenQuery>,
+    req: Request,
+) -> Response {
+    if !ok(&app, req.headers(), q.t.as_deref()) {
+        return denied();
+    }
+    if !safe_name(&slug) || !safe_name(&file) || !file.ends_with(".wav") {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let path = {
+        let project = app.project.read().await;
+        let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+        p.bounces().join("plans").join(&slug).join(&file)
+    };
+    let mut res = serve_file(path, req).await;
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
+// ── rendering ──────────────────────────────────────────────────────────
+
+fn broadcast(app: &App, event: serde_json::Value) {
+    let _ = app.core.tx.send(ServerMessage::App { event });
+}
+
+#[derive(Deserialize)]
+struct RenderRequest {
+    #[serde(default = "default_keep")]
+    keep: Keep,
+}
+
+fn default_keep() -> Keep {
+    Keep::Master
+}
+
+/// How many revisions keep their audio. Reports are kept for every one.
+const KEEP_AUDIO: usize = 8;
+
+async fn start_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<RenderRequest>) -> Response {
+    guard!(app, headers);
+    let (session, dir, name) = {
+        let project = app.project.read().await;
+        let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+        (p.session.clone(), p.dir.clone(), p.name.clone())
+    };
+    if app.rendering.swap(true, Ordering::SeqCst) {
+        return err(StatusCode::CONFLICT, "a render is already running");
+    }
+    let rev = render::next_revision(&dir.join("bounces"));
+    let out = dir.join("bounces").join(&rev);
+    let app2 = Arc::clone(&app);
+    let rev2 = rev.clone();
+    tokio::spawn(async move {
+        broadcast(&app2, serde_json::json!({ "kind": "render", "state": "started", "revision": rev2 }));
+        let progress_app = Arc::clone(&app2);
+        let progress_rev = rev2.clone();
+        let rt = tokio::runtime::Handle::current();
+        let result = tokio::task::spawn_blocking(move || {
+            render::render(&session, &out, body.keep, |f| {
+                let ev = serde_json::json!({ "kind": "render", "state": "progress", "revision": progress_rev, "fraction": f });
+                broadcast(&progress_app, ev.clone());
+                let a = Arc::clone(&progress_app);
+                rt.spawn(async move { *a.last_progress.lock().await = Some(ev) });
+            })
+            .map(|mut report| {
+                report.margins = targets::margins(&dir.join("sangoma"), &report.bounces);
+                let _ = std::fs::write(out.join("render.json"), serde_json::to_vec_pretty(&report).unwrap_or_default());
+                // the mix this render heard, so the page can say what changed since
+                let _ = std::fs::write(out.join("session.json"), serde_json::to_vec(&session).unwrap_or_default());
+                report
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("render panicked: {e}")));
+        match result {
+            Ok(report) => {
+                if let Some(p) = app2.project.read().await.as_ref() {
+                    p.prune(KEEP_AUDIO);
+                }
+                commit_render(&app2, &name, &report).await;
+                broadcast(&app2, serde_json::json!({ "kind": "render", "state": "done", "revision": rev2, "report": report }));
+                spawn_distinctions(Arc::clone(&app2), name.clone(), report);
+            }
+            Err(e) => broadcast(&app2, serde_json::json!({ "kind": "render", "state": "failed", "revision": rev2, "error": e })),
+        }
+        *app2.last_progress.lock().await = None;
+        app2.rendering.store(false, Ordering::SeqCst);
+    });
+    Json(serde_json::json!({ "revision": rev })).into_response()
+}
+
+async fn render_status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    Json(serde_json::json!({
+        "rendering": app.rendering.load(Ordering::SeqCst),
+        "progress": *app.last_progress.lock().await,
+    }))
+    .into_response()
+}
+
+/// One node per bounce, its measurements and margins as values; every
+/// revision of a project's master accrues on the same node.
+async fn commit_render(app: &App, project: &str, report: &RenderReport) {
+    let deltas = {
+        let mut rt = app.core.runtime.lock().await;
+        for b in &report.bounces {
+            let tau = format!("{project}.{}.{}", b.kind, b.id);
+            rt.attach_chunk(&tau, "render");
+            for m in &b.measurements {
+                if let Ok(v) = Value::reading(m.channel.clone(), m.value, m.floor, m.unit.clone(), "render") {
+                    rt.emit(&tau, v, Some(&tau));
+                }
+            }
+            if let Ok(v) = Value::new(format!("{tau}.revision"), serde_json::json!(report.revision), 1.0, "", Kind::Finding, "render") {
+                rt.emit(&tau, v, Some(&tau));
+            }
+        }
+        for m in &report.margins {
+            let Some((kind, id)) = m.bound_to.split_once(':') else { continue };
+            let tau = format!("{project}.{kind}.{id}");
+            rt.attach_chunk(&tau, "targets");
+            let channel = format!("margin.{}.{}", m.construct, m.target);
+            let value = match m.margin {
+                Some(x) => Value::reading(channel, x, m.floor, "", "targets"),
+                None => Value::new(channel, serde_json::json!(m.state), m.floor, "", Kind::Finding, "targets"),
+            };
+            if let Ok(v) = value {
+                rt.emit(&tau, v, Some(&tau));
+            }
+        }
+        for note in &report.notes {
+            let tau = format!("{project}.master.master");
+            if let Ok(v) = Value::new(format!("{tau}.note"), serde_json::json!(note), f64::MIN_POSITIVE, "", Kind::Anomaly, "render") {
+                rt.emit(&tau, v, Some(&tau));
+            }
+        }
+        let deltas = rt.drain_deltas();
+        if let Err(e) = crate::persist::save(&app.core.workspace, &rt.snapshot()) {
+            tracing::warn!("could not persist runtime: {e}");
+        }
+        deltas
+    };
+    if !deltas.is_empty() {
+        let _ = app.core.tx.send(ServerMessage::Delta { deltas });
+    }
+}
+
+/// Ask an assistant for the distinctions the master draws: the constructor
+/// rung, now on a hosted model. Quality words are filtered at the boundary.
+fn spawn_distinctions(app: Arc<App>, project: String, report: RenderReport) {
+    let Some(provider) = app.assist.any() else { return };
+    let Some(master) = report.bounces.iter().find(|b| b.kind == "master").cloned() else { return };
+    tokio::spawn(async move {
+        let Ok(model) = app.assist.default_model(provider).await else { return };
+        let described: String = master
+            .measurements
+            .iter()
+            .map(|m| format!("{} = {:.3} {} (resolved to {:.4})\n", m.channel, m.value, m.unit, m.floor))
+            .collect();
+        let messages = vec![Message { role: "user".into(), content: format!("{DISTINCTIONS_PROMPT}{described}") }];
+        let tau = format!("{project}.master.master");
+        let value = match app.assist.complete(provider, &model, &messages).await {
+            Ok(reply) => {
+                let tm = parse_term_map(&reply);
+                if tm.distinctions.is_empty() {
+                    return;
+                }
+                broadcast(&app, serde_json::json!({ "kind": "distinctions", "revision": report.revision, "distinctions": tm.distinctions, "model": model }));
+                Value::new(format!("{tau}.distinctions"), serde_json::json!(tm.distinctions), 1.0, "", Kind::Finding, format!("model:{model}"))
+            }
+            Err(e) => Value::new(format!("{tau}.note"), serde_json::json!(format!("model rung: {e}")), f64::MIN_POSITIVE, "", Kind::Anomaly, "model"),
+        };
+        let deltas = {
+            let mut rt = app.core.runtime.lock().await;
+            rt.attach_chunk(&tau, "model");
+            if let Ok(v) = value {
+                rt.emit(&tau, v, Some(&tau));
+            }
+            let d = rt.drain_deltas();
+            let _ = crate::persist::save(&app.core.workspace, &rt.snapshot());
+            d
+        };
+        if !deltas.is_empty() {
+            let _ = app.core.tx.send(ServerMessage::Delta { deltas });
+        }
+    });
+}
+
+async fn renders(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    match project.as_ref() {
+        Some(p) => Json(p.renders()).into_response(),
+        None => Json(Vec::<RenderReport>::new()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RevQuery {
+    rev: Option<String>,
+}
+
+fn safe_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) && !s.starts_with('.')
+}
+
+async fn frames(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<RevQuery>) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+    let rev = match q.rev {
+        Some(r) if safe_name(&r) => r,
+        Some(_) => return err(StatusCode::BAD_REQUEST, "bad revision"),
+        None => match p.renders().first() {
+            Some(r) => r.revision.clone(),
+            None => return err(StatusCode::NOT_FOUND, "nothing rendered yet"),
+        },
+    };
+    match std::fs::read(p.bounces().join(&rev).join("frames.json")) {
+        Ok(b) => ([(header::CONTENT_TYPE, "application/json")], b).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, e.to_string()),
+    }
+}
+
+/// Margins of the latest render against the targets as they are now, so
+/// editing a `.sgn` shows its effect without rendering again.
+async fn current_margins(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(latest) = p.renders().into_iter().next() else { return Json(Vec::<targets::Margin>::new()).into_response() };
+    Json(serde_json::json!({
+        "revision": latest.revision,
+        "margins": targets::margins(&p.dir.join("sangoma"), &latest.bounces),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PeaksQuery {
+    #[serde(default)]
+    reference: bool,
+    track: Option<String>,
+    rev: Option<String>,
+    file: Option<String>,
+}
+
+/// Waveform overview of a stem or a bounce, cached beside the project.
+async fn peaks(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<PeaksQuery>) -> Response {
+    guard!(app, headers);
+    let (path, cache) = {
+        let project = app.project.read().await;
+        let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+        let cache_dir = p.dir.join(".cache").join("peaks");
+        if q.reference {
+            let Some(r) = &p.session.reference else { return err(StatusCode::NOT_FOUND, "no reference") };
+            (PathBuf::from(&r.file), cache_dir.join("reference.json"))
+        } else if let Some(id) = &q.track {
+            let Some(t) = p.session.tracks.iter().find(|t| &t.id == id) else { return err(StatusCode::NOT_FOUND, "no such track") };
+            {
+                // keyed by the file too: a track whose file changed (a swing, a print) needs new peaks
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                t.file.hash(&mut h);
+                (PathBuf::from(&t.file), cache_dir.join(format!("track-{}-{:016x}.json", t.id, h.finish())))
+            }
+        } else {
+            match (&q.rev, &q.file) {
+                (Some(r), Some(f)) if safe_name(r) && safe_name(f) => {
+                    (p.bounces().join(r).join(f), cache_dir.join(format!("{r}-{f}.json")))
+                }
+                _ => return err(StatusCode::BAD_REQUEST, "give track, or rev and file"),
+            }
+        }
+    };
+    if let (Ok(c), Ok(src)) = (std::fs::metadata(&cache), std::fs::metadata(&path)) {
+        if c.modified().ok() >= src.modified().ok() {
+            if let Ok(b) = std::fs::read(&cache) {
+                return ([(header::CONTENT_TYPE, "application/json")], b).into_response();
+            }
+        }
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let p = render::peaks(&path, 1024)?;
+        let body = serde_json::to_vec(&serde_json::json!({ "per": 1024, "peaks": p })).map_err(|e| e.to_string())?;
+        if let Some(d) = cache.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&cache, &body);
+        Ok::<_, String>(body)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match result {
+        Ok(b) => ([(header::CONTENT_TYPE, "application/json")], b).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, e),
+    }
+}
+
+// ── media: audio for the browser's player, with range requests ─────────
+
+async fn serve_file(path: PathBuf, req: Request) -> Response {
+    use tower::ServiceExt;
+    match tower_http::services::ServeFile::new(path).oneshot(req).await {
+        Ok(r) => r.map(Body::new),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn media_stem(
+    State(app): State<Arc<App>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<TokenQuery>,
+    req: Request,
+) -> Response {
+    if !ok(&app, req.headers(), q.t.as_deref()) {
+        return denied();
+    }
+    let path = {
+        let project = app.project.read().await;
+        let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+        match p.session.tracks.iter().find(|t| t.id == id) {
+            Some(t) => PathBuf::from(&t.file),
+            None => return err(StatusCode::NOT_FOUND, "no such track"),
+        }
+    };
+    serve_file(path, req).await
+}
+
+async fn media_bounce(
+    State(app): State<Arc<App>>,
+    axum::extract::Path((rev, file)): axum::extract::Path<(String, String)>,
+    Query(q): Query<TokenQuery>,
+    req: Request,
+) -> Response {
+    if !ok(&app, req.headers(), q.t.as_deref()) {
+        return denied();
+    }
+    if !safe_name(&rev) || !safe_name(&file) || !(file.ends_with(".wav") || file == "session.json") {
+        return err(StatusCode::BAD_REQUEST, "bad name");
+    }
+    let path = {
+        let project = app.project.read().await;
+        let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+        p.bounces().join(&rev).join(&file)
+    };
+    let mut res = serve_file(path, req).await;
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
+// ── the reference master ───────────────────────────────────────────────
+
+#[derive(Serialize, Deserialize)]
+struct ReferenceCache {
+    file: String,
+    bytes: u64,
+    measurements: Vec<crate::integrations::analysis::Measurement>,
+}
+
+/// Measure the reference and build its frame table, once per file; both are
+/// cached in the project's `.cache/`. Blocking: call from spawn_blocking.
+fn reference_cache(dir: &Path, r: &crate::daw::session::Reference, tempo: f64) -> Result<ReferenceCache, String> {
+    let cache = dir.join(".cache").join("reference-measurements.json");
+    let frames = dir.join(".cache").join("reference-frames.json");
+    let bytes = std::fs::metadata(&r.file).map(|m| m.len()).map_err(|e| format!("{}: {e}", r.file))?;
+    if let Ok(b) = std::fs::read(&cache) {
+        if let Ok(c) = serde_json::from_slice::<ReferenceCache>(&b) {
+            if c.file == r.file && c.bytes == bytes && frames.is_file() {
+                return Ok(c);
+            }
+        }
+    }
+    let summary = crate::integrations::analysis::analyse(Path::new(&r.file));
+    if let Some(note) = summary.note {
+        return Err(note);
+    }
+    let table = render::frame_table(Path::new(&r.file), tempo)?;
+    let _ = std::fs::create_dir_all(dir.join(".cache"));
+    std::fs::write(&frames, serde_json::to_vec(&table).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let c = ReferenceCache { file: r.file.clone(), bytes, measurements: summary.measurements };
+    let _ = std::fs::write(&cache, serde_json::to_vec_pretty(&c).unwrap_or_default());
+    Ok(c)
+}
+
+/// The open project's reference and its measurements (computed on first use).
+pub async fn reference_measurements(app: &App) -> Option<(crate::daw::session::Reference, Vec<crate::integrations::analysis::Measurement>)> {
+    let (dir, r, tempo) = {
+        let project = app.project.read().await;
+        let p = project.as_ref()?;
+        (p.dir.clone(), p.session.reference.clone()?, p.session.tempo)
+    };
+    let r2 = r.clone();
+    let c = tokio::task::spawn_blocking(move || reference_cache(&dir, &r2, tempo)).await.ok()?.ok()?;
+    Some((r, c.measurements))
+}
+
+async fn get_reference(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    match reference_measurements(&app).await {
+        Some((r, m)) => Json(serde_json::json!({ "reference": r, "measurements": m })).into_response(),
+        None => Json(serde_json::json!({ "reference": null, "measurements": [] })).into_response(),
+    }
+}
+
+async fn reference_frames(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    if reference_measurements(&app).await.is_none() {
+        return err(StatusCode::NOT_FOUND, "no reference");
+    }
+    let project = app.project.read().await;
+    let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+    match std::fs::read(p.dir.join(".cache").join("reference-frames.json")) {
+        Ok(b) => ([(header::CONTENT_TYPE, "application/json")], b).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetReference {
+    /// A WAV file; empty clears the reference.
+    file: String,
+    #[serde(default)]
+    offset_seconds: f64,
+}
+
+async fn set_reference(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SetReference>) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    if body.file.trim().is_empty() {
+        p.session.reference = None;
+    } else {
+        let path = PathBuf::from(body.file.trim().trim_matches('"'));
+        let info = match import::wav_info(&path) {
+            Ok(i) => i,
+            Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, format!("{}: {e}", path.display())),
+        };
+        p.session.reference = Some(crate::daw::session::Reference {
+            name: path.file_stem().and_then(|s| s.to_str()).unwrap_or("reference").to_string(),
+            file: path.display().to_string(),
+            offset: (body.offset_seconds.max(0.0) * p.session.sample_rate as f64) as u64,
+            frames: info.frames,
+            channels: info.channels,
+            sample_rate: info.sample_rate,
+        });
+    }
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn media_reference(State(app): State<Arc<App>>, Query(q): Query<TokenQuery>, req: Request) -> Response {
+    if !ok(&app, req.headers(), q.t.as_deref()) {
+        return denied();
+    }
+    let path = {
+        let project = app.project.read().await;
+        match project.as_ref().and_then(|p| p.session.reference.as_ref()) {
+            Some(r) => PathBuf::from(&r.file),
+            None => return err(StatusCode::NOT_FOUND, "no reference"),
+        }
+    };
+    serve_file(path, req).await
+}
+
+// ── assistants ─────────────────────────────────────────────────────────
+
+async fn providers(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    Json(app.assist.providers()).into_response()
+}
+
+#[derive(Deserialize)]
+struct ModelsQuery {
+    provider: String,
+}
+
+async fn models(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ModelsQuery>) -> Response {
+    guard!(app, headers);
+    match app.assist.models(&q.provider).await {
+        Ok(models) => {
+            let default = assist::pick_default(&q.provider, &models);
+            Json(serde_json::json!({ "models": models, "default": default })).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ChatRequest {
+    provider: String,
+    model: Option<String>,
+    /// The conversation as the provider sees it: user, assistant (with any
+    /// tool_calls) and tool messages, passed through unchanged.
+    messages: Vec<serde_json::Value>,
+    /// Offer the studio's tools (default true).
+    #[serde(default = "yes")]
+    tools: bool,
+    /// What the page can see: the open file, its diagnostics, a selection.
+    #[serde(default)]
+    context: serde_json::Value,
+}
+
+/// What the studio tells the assistant, on top of the page's own context.
+async fn studio_context(app: &App) -> String {
+    let project = app.project.read().await;
+    let Some(p) = project.as_ref() else { return "No project is open.".into() };
+    let s = &p.session;
+    let mut out = format!(
+        "Project {} — {} Hz, {} BPM, {} tracks, length {:.1} s.\n\nBuses:\n",
+        p.name,
+        s.sample_rate,
+        s.tempo,
+        s.tracks.len(),
+        s.length() as f64 / s.sample_rate.max(1) as f64
+    );
+    let fx = |st: &Strip| -> String {
+        let v: Vec<String> = st
+            .inserts
+            .iter()
+            .enumerate()
+            .map(|(i, x)| format!("{i}:{}{}", x.effect.kind(), if x.bypass { "(bypassed)" } else { "" }))
+            .collect();
+        format!("gain {:+.1} dB, pan {:+.2}{}{}, inserts [{}]", st.gain_db, st.pan, if st.mute { ", muted" } else { "" }, if st.solo { ", solo" } else { "" }, v.join(", "))
+    };
+    for b in &s.buses {
+        out.push_str(&format!("- bus:{} — {}\n", b.id, fx(&b.strip)));
+    }
+    out.push_str(&format!("- master — {}\n\nTracks (id, bus, where it plays in bars, strip):\n", fx(&s.master)));
+    let bar = s.bar_frames();
+    for t in &s.tracks {
+        let spans: Vec<String> = t
+            .placed()
+            .iter()
+            .map(|c| format!("{}–{}", (c.start as f64 / bar).floor() as u64 + 1, (c.end() as f64 / bar).ceil() as u64))
+            .collect();
+        out.push_str(&format!("- track:{} → {} bars [{}] — {}\n", t.id, t.bus, spans.join(", "), fx(&t.strip)));
+    }
+    if !s.sections.is_empty() {
+        let secs = bar / s.sample_rate as f64;
+        out.push_str("\nThe song's form (bars counted from 1; a section ends before its end bar):\n");
+        for x in &s.sections {
+            let src = match x.source.as_str() {
+                "repeat" => " — clips repeat earlier stem bars here",
+                "reference" => " — only the reference holds this; no stem plays it",
+                _ => "",
+            };
+            out.push_str(&format!(
+                "- section:{} \"{}\" ({}) bars {}–{} ({:.1}–{:.1} s){src}\n",
+                x.id,
+                x.name,
+                x.kind,
+                x.start_bar + 1,
+                x.end_bar,
+                x.start_bar as f64 * secs,
+                x.end_bar as f64 * secs
+            ));
+        }
+    }
+    if let Some(g) = crate::daw::tags::load(&p.dir) {
+        out.push_str(&format!(
+            "\nTags: {} entities (buses, tracks, clips, sections) in a knowledge graph with {} witnessed values and {} concepts; {:.0}% of entity pairs told apart; deposit record {}. Use the resolve tool to find what the user means.\n",
+            g.stats.entities,
+            g.values.len(),
+            g.concepts.len(),
+            g.stats.value * 100.0,
+            g.stats.record
+        ));
+    }
+    if let Some(r) = p.renders().into_iter().next() {
+        out.push_str(&format!("\nLatest render {} (measurements, value ± floor):\n", r.revision));
+        for b in &r.bounces {
+            let ms: Vec<String> = b
+                .measurements
+                .iter()
+                .filter(|m| m.channel.starts_with("loudness") || ["level.peak", "level.crest", "spectrum.centroid", "spectrum.low_ratio", "stereo.correlation"].contains(&m.channel.as_str()))
+                .map(|m| format!("{}={:.3}±{:.4}", m.channel.trim_start_matches("loudness.").trim_start_matches("level.").trim_start_matches("spectrum.").trim_start_matches("stereo."), m.value, m.floor))
+                .collect();
+            out.push_str(&format!("- {}:{} {}\n", b.kind, b.id, ms.join(" ")));
+        }
+        let margins = targets::margins(&p.dir.join("sangoma"), &r.bounces);
+        if !margins.is_empty() {
+            out.push_str("\nMargins against the targets as written now (positive = inside):\n");
+            for m in margins {
+                match m.margin {
+                    Some(x) => out.push_str(&format!("- {}:{} {} {} {} → value {:.3}, margin {:+.3} ± {:.4}, {}\n", m.file, m.construct, m.target, m.relation, m.bound, m.value.unwrap_or(f64::NAN), x, m.floor, m.state)),
+                    None => out.push_str(&format!("- {}:{} {} {} {} → {}\n", m.file, m.construct, m.target, m.relation, m.bound, m.state)),
+                }
+            }
+        }
+    } else {
+        out.push_str("\nNothing has been rendered yet.\n");
+    }
+    drop(project);
+    if let Some((r, ms)) = reference_measurements(app).await {
+        let rate = r.sample_rate.max(1) as f64;
+        let line: Vec<String> = ms
+            .iter()
+            .filter(|m| m.channel.starts_with("loudness") || ["level.peak", "level.crest", "spectrum.centroid", "spectrum.low_ratio", "stereo.correlation"].contains(&m.channel.as_str()))
+            .map(|m| format!("{}={:.3}±{:.4}", m.channel, m.value, m.floor))
+            .collect();
+        out.push_str(&format!(
+            "\nReference (the released master, \"{}\"): starts at {:.2} s, {:.1} s long. Measured: {}\n",
+            r.name,
+            r.offset as f64 / rate,
+            r.frames as f64 / rate,
+            line.join(" ")
+        ));
+    } else {
+        out.push_str("\nNo reference master is set.\n");
+    }
+    out
+}
+
+async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<ChatRequest>) -> Response {
+    guard!(app, headers);
+    let model = match body.model.filter(|m| !m.is_empty()) {
+        Some(m) => m,
+        None => match app.assist.default_model(&body.provider).await {
+            Ok(m) => m,
+            Err(e) => return err(StatusCode::BAD_GATEWAY, e),
+        },
+    };
+    let system = format!(
+        "{}\n\nThe studio now:\n{}\n\nWhat the user's editor shows:\n{}",
+        assist::SYSTEM,
+        studio_context(&app).await,
+        serde_json::to_string_pretty(&body.context).unwrap_or_default()
+    );
+    let mut messages = vec![serde_json::json!({ "role": "system", "content": system })];
+    messages.extend(
+        body.messages
+            .into_iter()
+            .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant" | "tool"))),
+    );
+    let tools = body.tools.then(assist::tools);
+
+    let (tx, rx) = mpsc::channel(64);
+    let app2 = Arc::clone(&app);
+    let provider = body.provider.clone();
+    let model2 = model.clone();
+    tokio::spawn(async move { app2.assist.stream(&provider, &model2, messages, tools, tx).await });
+
+    let head = futures_util::stream::once(async move {
+        Ok::<_, std::convert::Infallible>(Event::default().event("model").data(model))
+    });
+    let rest = futures_util::stream::unfold(rx, |mut rx| async move {
+        let ev = rx.recv().await?;
+        let data = serde_json::to_string(&ev).unwrap_or_default();
+        Some((Ok::<_, std::convert::Infallible>(Event::default().data(data)), rx))
+    });
+    use futures_util::StreamExt;
+    Sse::new(head.chain(rest)).keep_alive(KeepAlive::default()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daw::session::{Bus, Effect, Track};
+
+    fn session() -> Session {
+        Session {
+            name: "t".into(),
+            sample_rate: 48_000,
+            tempo: 120.0,
+            tracks: vec![Track {
+                id: "kick".into(),
+                name: "Kick".into(),
+                file: "k.wav".into(),
+                role: "drums".into(),
+                colour: "#fff".into(),
+                offset: 0,
+                frames: 10,
+                channels: 1,
+                bus: "drums".into(),
+                clips: Vec::new(),
+                strip: Strip::default(),
+            }],
+            buses: vec![Bus { id: "drums".into(), name: "drums".into(), colour: "#fff".into(), strip: Strip::default() }],
+            master: Strip::default(),
+            tail_seconds: 1.0,
+            reference: None,
+            sections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_patch_applies_whole_or_not_at_all() {
+        let mut s = session();
+        let ops: Vec<PatchOp> = serde_json::from_str(
+            r#"[{"op":"set","target":"track:kick","field":"gain_db","value":-3},
+                {"op":"insert","target":"bus:drums","effect":{"type":"compressor","ratio":2}},
+                {"op":"insert","target":"master","effect":{"type":"limiter"}}]"#,
+        )
+        .unwrap();
+        apply_patch(&mut s, &ops).unwrap();
+        assert_eq!(s.tracks[0].strip.gain_db, -3.0);
+        assert_eq!(s.buses[0].strip.inserts.len(), 1);
+        assert!(matches!(s.master.inserts[0].effect, Effect::Limiter(_)));
+
+        let bad: Vec<PatchOp> =
+            serde_json::from_str(r#"[{"op":"set","target":"track:nobody","field":"gain_db","value":1}]"#).unwrap();
+        assert!(apply_patch(&mut s.clone(), &bad).is_err());
+    }
+
+    #[test]
+    fn project_paths_stay_inside_and_are_text() {
+        let d = PathBuf::from("/p");
+        assert!(project_path(&d, "sangoma/master.sgn").is_some());
+        assert!(project_path(&d, "session.json").is_some());
+        assert!(project_path(&d, "../x.sgn").is_none());
+        assert!(project_path(&d, ".cache/peaks/a.json").is_none());
+        assert!(project_path(&d, "bounces/r0001/master.wav").is_none());
+        assert!(project_path(&d, "C:/Windows/x.txt").is_none());
+    }
+}
+
+// ── the effect pad ─────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct PadQuery {
+    track: String,
+    from: u64,
+    to: u64,
+    t: Option<String>,
+}
+
+fn wav_response(bytes: Vec<u8>) -> Response {
+    ([(header::CONTENT_TYPE, "audio/wav"), (header::CACHE_CONTROL, "no-store")], bytes).into_response()
+}
+
+/// A track's own clips over a span, as they sit in the song (before its
+/// inserts and fader): what the pad plays, what a print replaces, and what
+/// Alt+click in the arrangement plays.
+async fn pad_source(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<PadQuery>) -> Response {
+    if !ok(&app, &headers, q.t.as_deref()) {
+        return denied();
+    }
+    let Some((session, _)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    if let Err(e) = crate::daw::pad::check_span(&session, q.from, q.to) {
+        return err(StatusCode::BAD_REQUEST, e);
+    }
+    let Some(t) = session.tracks.iter().find(|t| t.id == q.track).cloned() else { return err(StatusCode::NOT_FOUND, "no such track") };
+    let rate = session.sample_rate;
+    let out = tokio::task::spawn_blocking(move || {
+        let data = crate::daw::pad::track_span(&t, q.from, q.to)?;
+        crate::daw::pad::wav_bytes(t.channels.max(1) as usize, rate, &data)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match out {
+        Ok(b) => wav_response(b),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// The song over a span without one track, so the pad plays in context.
+async fn pad_bed(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<PadQuery>) -> Response {
+    if !ok(&app, &headers, q.t.as_deref()) {
+        return denied();
+    }
+    let Some((session, _)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    if let Err(e) = crate::daw::pad::check_span(&session, q.from, q.to) {
+        return err(StatusCode::BAD_REQUEST, e);
+    }
+    let rate = session.sample_rate;
+    let out = tokio::task::spawn_blocking(move || {
+        let data = crate::daw::pad::bed(&session, &q.track, q.from, q.to)?;
+        crate::daw::pad::wav_bytes(2, rate, &data)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match out {
+        Ok(b) => wav_response(b),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PrintQuery {
+    track: String,
+    start: u64,
+    #[serde(default)]
+    note: String,
+}
+
+/// The pad's output (a WAV body) becomes the track's audio from `start`.
+async fn pad_print(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<PrintQuery>, body: axum::body::Bytes) -> Response {
+    guard!(app, headers);
+    let (channels, rate, audio) = match crate::daw::pad::read_bytes(&body) {
+        Ok(x) => x,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    if rate != p.session.sample_rate {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, format!("the print is {rate} Hz; the session is {} Hz", p.session.sample_rate));
+    }
+    let dir = p.dir.clone();
+    let mut next = p.session.clone();
+    let report = match tokio::task::block_in_place(|| crate::daw::pad::print(&dir, &mut next, &q.track, q.start, channels, &audio, &q.note)) {
+        Ok(r) => r,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    p.session = next;
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    broadcast(&app, serde_json::json!({ "kind": "file" }));
+    Json(serde_json::json!({ "print": report, "session": p.session })).into_response()
+}
+
+/// Put back the track the last print changed.
+async fn pad_undo(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    let dir = p.dir.clone();
+    let mut next = p.session.clone();
+    let entry = match crate::daw::pad::undo(&dir, &mut next) {
+        Ok(e) => e,
+        Err(e) => return err(StatusCode::CONFLICT, e),
+    };
+    p.session = next;
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    Json(serde_json::json!({ "undone": entry, "session": p.session })).into_response()
+}
+
+async fn pad_history(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
+    Json(crate::daw::pad::history(&dir)).into_response()
+}

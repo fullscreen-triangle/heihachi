@@ -1,4 +1,11 @@
+# name=heihachi
+# url=https://github.com/fullscreen-triangle/heihachi
+#
 # heihachi FL MIDI Controller Script
+#
+# The `# name=` line above must stay the first line of this file: it is how
+# FL finds the script and what it lists under "Controller type". Without it
+# the script is never offered, and nothing reports why.
 #
 # The only real two-way channel into FL Studio: FL's scripting sandbox
 # exposes transport, mixer track volume/pan, and pattern/channel selection.
@@ -8,9 +15,15 @@
 #
 # Install: copy this file into
 #   Documents/Image-Line/FL Studio/Settings/Hardware/heihachi/device_heihachi.py
-# then select "heihachi" as a MIDI input/output device in FL's MIDI settings
-# (Options > MIDI Settings), input and output both pointed at it, so FL
-# loads the script.
+# (FL creates Documents/Image-Line on its first launch). A controller script
+# runs only when attached to a MIDI input port, so a machine with no MIDI
+# hardware needs a virtual port first (loopMIDI on Windows). Then in
+# Options > MIDI Settings, enable that port as an input and set its
+# Controller type to "heihachi".
+#
+# Requires FL Studio 2026 or later: its scripting runtime is CPython 3.12
+# with `_socket` and `select`. Earlier versions shipped a restricted 3.9
+# interpreter, which may not have them.
 #
 # Protocol: line-delimited JSON over a loopback TCP socket, daemon-side
 # listener at the address printed in the `heihachi serve` banner as
@@ -28,7 +41,9 @@
 #   {"cmd":"pattern_jump","index":5}
 
 import json
+import select
 import socket
+import time
 
 import transport
 import mixer
@@ -36,33 +51,83 @@ import patterns
 
 HOST = "127.0.0.1"
 PORT = 7750
+# Seconds between connection attempts while the daemon is not listening.
+# OnIdle runs many times a second; retrying on every call would open a
+# socket per call for as long as FL stays open with no daemon running.
+RETRY_SECONDS = 2.0
 
 _sock = None
+_connected = False
 _buffer = b""
+_next_attempt = 0.0
 
 
 def OnInit():
     _connect()
 
 
+def _drop():
+    global _sock, _connected, _buffer, _next_attempt
+    if _sock is not None:
+        try:
+            _sock.close()
+        except OSError:
+            pass
+    _sock = None
+    _connected = False
+    _buffer = b""
+    _next_attempt = time.monotonic() + RETRY_SECONDS
+
+
 def _connect():
-    global _sock
+    global _sock, _connected
+    _drop()
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setblocking(False)
         s.connect_ex((HOST, PORT))
-        _sock = s
     except OSError:
-        _sock = None
+        return
+    _sock = s
+    _connected = False
+
+
+def _settle():
+    """Finish a non-blocking connect. True once the socket is usable.
+
+    A pending connect is neither connected nor failed, and on Windows a
+    recv() during that window raises "not connected" -- indistinguishable
+    from a refused connection by recv alone. So the outcome is read from
+    select() and SO_ERROR instead.
+    """
+    global _connected
+    try:
+        _, writable, failed = select.select([], [_sock], [_sock], 0)
+    except (OSError, ValueError):
+        _drop()
+        return False
+    if failed:
+        _drop()
+        return False
+    if not writable:
+        return False  # still connecting
+    if _sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) != 0:
+        _drop()
+        return False
+    _connected = True
+    return True
 
 
 def OnIdle():
     # FL scripts have no free-running loop; OnIdle is polled frequently
     # enough that a small non-blocking read here is effectively a socket
     # event loop without owning a thread.
-    global _sock, _buffer
+    global _buffer
     if _sock is None:
-        _connect()
+        if time.monotonic() >= _next_attempt:
+            _connect()
+        return
+    if not _connected and not _settle():
         return
 
     try:
@@ -72,11 +137,11 @@ def OnIdle():
     except OSError:
         # peer dropped; the daemon's FlLink already treats this as
         # "not connected" on its next send, so just try to reconnect
-        _sock = None
+        _drop()
         return
 
     if not chunk:
-        _sock = None
+        _drop()
         return
 
     _buffer += chunk
@@ -130,10 +195,4 @@ def _do_pattern_jump(index):
 
 
 def OnDeInit():
-    global _sock
-    if _sock is not None:
-        try:
-            _sock.close()
-        except OSError:
-            pass
-        _sock = None
+    _drop()
