@@ -1,0 +1,26 @@
+[package]
+name = "sangoma-dsp"
+version = "0.1.0"
+edition = "2021"
+description = "Sangoma's operators: one implementation for the pad (WebAssembly, in an AudioWorklet) and for the kernel's renders (native)"
+license = "MIT"
+
+# The WebAssembly module is built as a cdylib on demand (the studio's web build
+# does it):
+#   cargo rustc --release --lib --target wasm32-unknown-unknown --crate-type cdylib
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# every transcendental function comes from libm, natively and in WebAssembly,
+# so the two builds give the same samples bit for bit
+libm = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+panic = "abort"
+
+# its own workspace: built alone for WebAssembly, and as a path dependency of
+# the kernel
+[workspace]

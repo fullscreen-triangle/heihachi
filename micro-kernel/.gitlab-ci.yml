@@ -38,6 +38,8 @@ web:
     - export PATH="$CARGO_HOME/bin:$PATH"
     - rustup target add wasm32-unknown-unknown
     - command -v wasm-pack || cargo install wasm-pack --locked
+    # Sangoma's operators: native tests, then native = WebAssembly bit for bit
+    - (cd sangoma-dsp && cargo test --release && node tests/parity.mjs)
     - git clone --filter=blob:none --no-checkout https://github.com/fullscreen-triangle/spectacular.git "$SPECTACULAR"
     - git -C "$SPECTACULAR" checkout --quiet "$SPECTACULAR_REF"
     # spectacular's own order: the WebAssembly package first, then the workspace

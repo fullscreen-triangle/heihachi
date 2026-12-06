@@ -167,16 +167,19 @@ contribute changes to the live set from where they are.
 - **Reaching the master.** The studio API stays loopback-only. The master opens a
   separate peer endpoint that carries only proposals, the record and track files, and
   admits a friend by an invite code the master hands out (one per friend, revocable).
-  How friends reach that endpoint is the one open choice: the same network,
-  a forwarded port, or a private overlay such as Tailscale/WireGuard (recommended: no
-  open port, and it already encrypts).
+  Friends reach that endpoint over a private Tailscale network (decided 2026-12-06):
+  no open port, encrypted, and the endpoint listens only on the master's Tailscale
+  address. The same network works without it; a forwarded port is not supported.
 - **The master is the room.** If the master leaves, the set stops for everyone; the
   record is on every machine, so any instance can be made the new master from it.
 
 ## Order of work
 
 1. `sangoma-dsp` crate with the ten pad operators ported from `kaoss.ts` (wasm + native,
-   tests that both give the same samples).
+   tests that both give the same samples). **Done 2026-12-06**: the pad's worklet runs
+   it; `tests/parity.mjs` (native = wasm bit for bit, and within 1e-9 of the original
+   JavaScript, frozen in `tests/reference/`) and `tests/browser.mjs` (Chromium's
+   AudioWorklet = native bit for bit) pass.
 2. Grammar: `stage x := op(...)`, `construct … from track(…)/midi(…)`, `pad` block,
    `set … at …` lines. Checker rules for parameter ranges and resolutions.
 3. Render a construct in the kernel; pad worklet runs the wasm; takes saved as code.
