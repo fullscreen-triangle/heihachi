@@ -195,6 +195,7 @@ pub enum Effect {
     Reverb(ReverbParams),
     Width(WidthParams),
     Limiter(LimiterParams),
+    Clip(ClipParams),
 }
 
 impl Effect {
@@ -207,6 +208,7 @@ impl Effect {
             Effect::Reverb(_) => "reverb",
             Effect::Width(_) => "width",
             Effect::Limiter(_) => "limiter",
+            Effect::Clip(_) => "clip",
         }
     }
 }
@@ -360,6 +362,28 @@ pub struct LimiterParams {
 impl Default for LimiterParams {
     fn default() -> Self {
         Self { ceiling_db: -1.0, release_ms: 80.0, lookahead_ms: 5.0, input_db: 0.0 }
+    }
+}
+
+/// A soft clipper, oversampled 4x: the signal passes untouched up to `knee_db`
+/// under the ceiling, then bends on a tanh shoulder that never reaches past it.
+/// Before a limiter it takes the tips of stacked transients (kick, snare, bass
+/// attacks on the same step) so the limiter only has to hold what is left.
+/// Its filters delay the strip by 32 samples.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClipParams {
+    /// Gain applied before clipping.
+    pub input_db: f64,
+    /// The level the shoulder approaches, in dBFS.
+    pub ceiling_db: f64,
+    /// How far under the ceiling the bend starts; below it nothing changes.
+    pub knee_db: f64,
+}
+
+impl Default for ClipParams {
+    fn default() -> Self {
+        Self { input_db: 0.0, ceiling_db: -1.0, knee_db: 3.0 }
     }
 }
 

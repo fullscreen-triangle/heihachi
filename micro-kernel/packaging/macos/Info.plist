@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Heihachi Studio</string>
+  <key>CFBundleDisplayName</key>
+  <string>Heihachi Studio</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.fullscreen-triangle.heihachi-studio</string>
+  <key>CFBundleExecutable</key>
+  <string>heihachi</string>
+  <key>CFBundleIconFile</key>
+  <string>heihachi</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <!-- The studio has no window of its own: it runs in the background and
+       opens in the browser. Clicking the app again opens the studio again;
+       the power button in the page quits it. -->
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Heihachi Studio keeps its projects in Documents/Heihachi Studio.</string>
+</dict>
+</plist>

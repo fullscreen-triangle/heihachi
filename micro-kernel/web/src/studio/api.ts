@@ -428,10 +428,16 @@ export class Api {
   run = (language: 'mishima' | 'sangoma', source: string) => this.post<unknown>('/api/run', { language, source });
   graph = () => this.get<{ nodes: GraphNode[]; edges: [string, string][]; report: { record: number } }>('/api/graph');
   providers = () => this.get<Provider[]>('/api/assist/providers');
+  /** Set a provider's key (an empty key removes it). The key goes to the
+   * kernel once and is never sent back. */
+  setKey = (provider: string, key: string) =>
+    this.post<{ providers: Provider[]; check: { ok: boolean; models?: number; error?: string } | null }>('/api/app/keys', { provider, key });
+  quit = () => this.post<{ ok: boolean }>('/api/app/quit', {});
   reference = () => this.get<{ reference: Reference | null; measurements: Measurement[] }>('/api/app/reference');
   referenceFrames = () => this.get<Record<string, unknown>>('/api/app/reference/frames');
   setReference = (file: string, offset_seconds = 0) => this.post('/api/app/reference', { file, offset_seconds });
-  renderStatus = () => this.get<{ rendering: boolean }>('/api/app/render/status');
+  renderStatus = () =>
+    this.get<{ rendering: boolean; progress?: { revision?: string; fraction?: number } | null }>('/api/app/render/status');
   models = (provider: string) => this.get<{ models: string[]; default: string | null }>(`/api/assist/models?provider=${provider}`);
   arrange = () => this.post<{ started: boolean }>('/api/app/arrange', {});
   examples = () => this.get<Example[]>('/api/app/examples');

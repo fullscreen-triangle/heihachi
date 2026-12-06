@@ -11,6 +11,10 @@ license = "MIT"
 name = "heihachi"
 path = "src/main.rs"
 
+[features]
+# The installed app: no console window on Windows, output to .heihachi/studio.log.
+gui = []
+
 [build-dependencies]
 embed-resource = "3"
 

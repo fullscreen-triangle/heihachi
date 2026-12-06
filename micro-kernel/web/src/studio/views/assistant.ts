@@ -186,7 +186,7 @@ export class ChatTab implements Tab {
     this.intro();
   }
 
-  private async loadProviders() {
+  async loadProviders() {
     try {
       this.providers = await this.store.api.providers();
     } catch {
@@ -204,7 +204,7 @@ export class ChatTab implements Tab {
     if (!avail.length) {
       this.log.append(
         el('div', { class: 'as-msg error' }, [
-          'No assistant keys found. Put OPENAI_API_KEY and/or DEEPSEEK_API_KEY in keys.env in the studio home folder, then restart the studio.',
+          'No assistant key yet. Add an OpenAI or DeepSeek key under Settings (the key icon at the right of the title bar).',
         ]),
       );
       return;

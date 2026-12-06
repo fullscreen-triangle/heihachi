@@ -1,0 +1,20 @@
+# build outputs (daemon/ and web/ keep their own lists too)
+dist/
+target/
+node_modules/
+__pycache__/
+*.py[cod]
+
+# keys and local settings never leave the machine
+.env
+.env.*
+keys.env
+.claude/settings.local.json
+
+# tool caches
+.purpose/*
+!.purpose/lens.toml
+.spraypaint/*
+!.spraypaint/scenes.toml
+.wt/
+.okgg/

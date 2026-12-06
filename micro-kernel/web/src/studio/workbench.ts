@@ -73,6 +73,8 @@ const P: Record<string, string> = {
   daw: 'M1.5 2.5h13v11h-13z M10 2.5v11 M1.5 6h8.5',
   reference: 'M8 1.5l1.9 4 4.4.5-3.3 3 .9 4.3L8 11.1l-3.9 2.2.9-4.3-3.3-3 4.4-.5z',
   tag: 'M2 2.5h5.5l6 6-5 5-6-6z M5 5h.01',
+  key: 'M5.5 7.5a3 3 0 1 0 0 .01 M8.3 8.6l6 0 M12.3 8.6v2.2 M14.3 8.6v1.6',
+  power: 'M8 1.5v6 M4.6 3.8a5 5 0 1 0 6.8 0',
 };
 
 export function icon(name: string, size = 16): SVGSVGElement {

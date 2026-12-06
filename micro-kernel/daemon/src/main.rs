@@ -8,6 +8,10 @@
 //! `serve` binds to loopback. The pairing token lets a page served from
 //! anywhere drive compute here; the bind address is what keeps anything
 //! else from reaching it.
+//!
+//! Built with `--features gui` (the installed app), Windows starts it with
+//! no console window; it then logs to `.heihachi/studio.log`.
+#![cfg_attr(all(windows, feature = "gui"), windows_subsystem = "windows")]
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -134,22 +138,30 @@ async fn main() -> anyhow::Result<()> {
         .with_target(false)
         .init();
 
-    let command = Cli::parse().command.unwrap_or(Command::Studio { home: None, port: 7749, no_browser: false });
+    // Finder once passed a process serial number (-psn_…) to apps it opened
+    let args = std::env::args().filter(|a| !a.starts_with("-psn_"));
+    let command = Cli::parse_from(args).command.unwrap_or(Command::Studio { home: None, port: 7749, no_browser: false });
     match command {
         Command::Studio { home, port, no_browser } => {
+            // the installed app (built with --features gui) has no console
+            let windowless = cfg!(feature = "gui");
             let result = heihachi_daemon::app::launch(heihachi_daemon::app::LaunchOptions {
                 home,
                 port,
                 open_browser: !no_browser,
                 token: generate_token(),
+                windowless,
             })
             .await;
             if let Err(e) = &result {
-                // a double-clicked window closes at once; keep the reason readable
-                eprintln!("
-  Heihachi Studio stopped: {e:#}");
-                eprintln!("  press Enter to close");
-                let _ = std::io::stdin().read_line(&mut String::new());
+                eprintln!("\n  Heihachi Studio stopped: {e:#}");
+                if windowless {
+                    heihachi_daemon::app::alert(&format!("Heihachi Studio stopped: {e:#}"));
+                } else {
+                    // a double-clicked window closes at once; keep the reason readable
+                    eprintln!("  press Enter to close");
+                    let _ = std::io::stdin().read_line(&mut String::new());
+                }
             }
             result
         }

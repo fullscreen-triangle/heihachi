@@ -94,6 +94,14 @@ export const EFFECTS: Record<string, { label: string; params: Param[] }> = {
       { key: 'lookahead_ms', label: 'look-ahead', min: 0.5, max: 20, step: 0.1, def: 5, unit: 'ms' },
     ],
   },
+  clip: {
+    label: 'Clipper',
+    params: [
+      { key: 'input_db', label: 'input', min: -12, max: 24, step: 0.1, def: 0, unit: 'dB' },
+      { key: 'ceiling_db', label: 'ceiling', min: -12, max: 0, step: 0.1, def: -1, unit: 'dBFS' },
+      { key: 'knee_db', label: 'knee', min: 0.1, max: 12, step: 0.1, def: 3, unit: 'dB' },
+    ],
+  },
 };
 
 function value(ms: Measurement[] | undefined, ch: string): Measurement | undefined {

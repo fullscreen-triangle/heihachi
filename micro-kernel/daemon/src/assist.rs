@@ -28,6 +28,7 @@ pub struct ProviderInfo {
     pub key_source: Option<String>,
 }
 
+#[derive(Clone)]
 struct Provider {
     id: &'static str,
     label: &'static str,
@@ -67,7 +68,8 @@ pub enum StreamEvent {
 
 pub struct Assist {
     client: reqwest::Client,
-    providers: Vec<Provider>,
+    /// Behind a lock so a key set from the page takes effect at once.
+    providers: std::sync::RwLock<Vec<Provider>>,
     models: Mutex<HashMap<&'static str, Vec<String>>>,
 }
 
@@ -124,28 +126,79 @@ impl Assist {
                 .timeout(Duration::from_secs(300))
                 .build()
                 .unwrap_or_default(),
-            providers,
+            providers: std::sync::RwLock::new(providers),
             models: Mutex::new(HashMap::new()),
         }
     }
 
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Vec<Provider>> {
+        self.providers.read().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn providers(&self) -> Vec<ProviderInfo> {
-        self.providers
+        self.read()
             .iter()
             .map(|p| ProviderInfo { id: p.id, label: p.label, available: p.key.is_some(), key_source: p.key_source.clone() })
             .collect()
     }
 
     pub fn any(&self) -> Option<&'static str> {
-        self.providers.iter().find(|p| p.key.is_some()).map(|p| p.id)
+        self.read().iter().find(|p| p.key.is_some()).map(|p| p.id)
     }
 
-    fn provider(&self, id: &str) -> Result<&Provider, String> {
-        let p = self.providers.iter().find(|p| p.id == id).ok_or_else(|| format!("unknown provider {id:?}"))?;
+    fn provider(&self, id: &str) -> Result<Provider, String> {
+        let list = self.read();
+        let p = list.iter().find(|p| p.id == id).ok_or_else(|| format!("unknown provider {id:?}"))?;
         if p.key.is_none() {
-            return Err(format!("no {} key: set {} in keys.env", p.label, p.env));
+            return Err(format!("no {} key: add one under Settings (the key icon in the title bar)", p.label));
         }
-        Ok(p)
+        Ok(p.clone())
+    }
+
+    /// Set (or, with `None`, remove) a provider's key: written to `file`
+    /// (the studio's keys.env) and used from now on. The key is never
+    /// returned to anyone; only where it is kept.
+    pub async fn set_key(&self, file: &Path, id: &str, key: Option<&str>) -> Result<(), String> {
+        let env = {
+            let list = self.read();
+            list.iter().find(|p| p.id == id).map(|p| p.env).ok_or_else(|| format!("unknown provider {id:?}"))?
+        };
+        let key = key.map(str::trim).filter(|k| !k.is_empty());
+        if let Some(k) = key {
+            if k.len() > 400 || k.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'') {
+                return Err("that does not look like an API key (it has spaces, quotes or is very long)".into());
+            }
+        }
+        let old = std::fs::read_to_string(file).unwrap_or_default();
+        let mut lines: Vec<String> = old
+            .lines()
+            .filter(|l| {
+                let l = l.trim();
+                let l = l.strip_prefix("export ").unwrap_or(l);
+                l.split_once('=').map(|(k, _)| k.trim() != env).unwrap_or(true)
+            })
+            .map(str::to_string)
+            .collect();
+        if let Some(k) = key {
+            lines.push(format!("{env}={k}"));
+        }
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let mut text = lines.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        std::fs::write(file, text).map_err(|e| format!("could not write {}: {e}", file.display()))?;
+        {
+            let mut list = self.providers.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = list.iter_mut().find(|p| p.id == id) {
+                p.key = key.map(str::to_string);
+                p.key_source = key.map(|_| file.display().to_string());
+            }
+        }
+        self.models.lock().await.remove(id);
+        Ok(())
     }
 
     /// Chat models the key can use, from the provider's own list.
@@ -203,7 +256,7 @@ impl Assist {
     pub async fn complete(&self, id: &str, model: &str, messages: &[Message]) -> Result<String, String> {
         let p = self.provider(id)?;
         let messages = serde_json::to_value(messages).unwrap_or_default();
-        let resp = self.request(p, model, &messages, false, None).send().await.map_err(|e| format!("{}: {e}", p.label))?;
+        let resp = self.request(&p, model, &messages, false, None).send().await.map_err(|e| format!("{}: {e}", p.label))?;
         let status = resp.status();
         let body: serde_json::Value = resp.json().await.map_err(|e| format!("{}: {e}", p.label))?;
         if !status.is_success() {
@@ -232,10 +285,10 @@ impl Assist {
         // OpenAI's reasoning models refuse function tools on chat-completions;
         // the Responses API takes them at any effort.
         if p.id == "openai" {
-            return self.stream_responses(p, model, &messages, tools.as_ref(), tx).await;
+            return self.stream_responses(&p, model, &messages, tools.as_ref(), tx).await;
         }
         let messages = serde_json::Value::Array(messages);
-        let resp = match self.request(p, model, &messages, true, tools.as_ref()).send().await {
+        let resp = match self.request(&p, model, &messages, true, tools.as_ref()).send().await {
             Ok(r) => r,
             Err(e) => {
                 let _ = tx.send(StreamEvent::Error { message: format!("{}: {e}", p.label) }).await;
@@ -522,8 +575,11 @@ pub fn key_files(home: &Path) -> Vec<PathBuf> {
     if let Some(user) = directories::UserDirs::new() {
         v.push(user.home_dir().join(".heihachi").join("keys.env"));
     }
-    // the development checkout's web folder, where the keys were first put
-    v.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("web").join(".env.local"));
+    // the development checkout's web folder, where the keys were first put;
+    // never for the installable app, which must not carry its builder's keys
+    if !cfg!(feature = "gui") {
+        v.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("web").join(".env.local"));
+    }
     v
 }
 
@@ -551,7 +607,7 @@ pub fn tools() -> serde_json::Value {
             "field": { "type": "string", "enum": ["gain_db", "pan", "mute", "solo"] },
             "value": {},
             "index": { "type": "integer" },
-            "effect": { "type": "object", "description": "An insert: {type: eq|compressor|saturate|delay|reverb|width|limiter, ...params, bypass: false}" }
+            "effect": { "type": "object", "description": "An insert: {type: eq|compressor|saturate|delay|reverb|width|limiter|clip, ...params, bypass: false}" }
         },
         "required": ["op", "target"]
     });
@@ -606,6 +662,7 @@ Inserts (session.json), each {"type": ..., params..., "bypass": false}; omitted 
 - reverb: size, damping, predelay_ms, width, mix
 - width: width (0 mono .. 2), mono_below_hz
 - limiter: ceiling_db (sample peak), release_ms, lookahead_ms, input_db
+- clip: input_db, ceiling_db, knee_db (4x-oversampled soft clipper; before a limiter it takes the tips of stacked transients; delays the strip 32 samples)
 
 plans (.plan): hearing part of the song under changes, pass after pass
 - A plan names a range (the loop) and a sequence of passes. Each pass renders that range with its changes and plays it `play N` times (`play loop`: until stopped); the passes play one after another, gaplessly. Plans live in plans/. They never change session.json.

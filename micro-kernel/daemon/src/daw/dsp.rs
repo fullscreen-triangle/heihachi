@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use std::f64::consts::PI;
 
 use super::session::{
-    CompressorParams, DelayParams, Effect, EqParams, LimiterParams, ReverbParams, SaturateParams,
-    WidthParams,
+    ClipParams, CompressorParams, DelayParams, Effect, EqParams, LimiterParams, ReverbParams,
+    SaturateParams, WidthParams,
 };
 
 pub trait Processor: Send {
@@ -33,6 +33,7 @@ pub fn build(effect: &Effect, rate: u32, tempo: f64) -> Box<dyn Processor> {
         Effect::Reverb(p) => Box::new(Reverb::new(p, fs)),
         Effect::Width(p) => Box::new(Width::new(p, fs)),
         Effect::Limiter(p) => Box::new(Limiter::new(p, fs)),
+        Effect::Clip(p) => Box::new(Clip::new(p)),
     }
 }
 
@@ -519,6 +520,104 @@ impl Processor for Limiter {
     }
 }
 
+// ── clipper ────────────────────────────────────────────────────────────
+
+/// Taps of the 4x interpolation and decimation filter: a Blackman-windowed
+/// sinc, symmetric, so each pass delays by 64 samples at 4x and the pair by
+/// 32 samples at the strip's rate. Padded to a multiple of 4 for the phases.
+const CLIP_TAPS: usize = 132;
+const CLIP_UP: usize = 4;
+
+fn clip_filter() -> Vec<f64> {
+    let n = 129; // odd: a whole-sample delay
+    let fc = 0.5 / CLIP_UP as f64 * 0.9; // cycles per oversampled sample: 90% of the base Nyquist
+    let mid = (n - 1) as f64 / 2.0;
+    let mut h: Vec<f64> = (0..n)
+        .map(|i| {
+            let t = i as f64 - mid;
+            let sinc = if t == 0.0 { 2.0 * fc } else { (2.0 * PI * fc * t).sin() / (PI * t) };
+            let x = i as f64 / (n - 1) as f64;
+            let w = 0.42 - 0.5 * (2.0 * PI * x).cos() + 0.08 * (4.0 * PI * x).cos();
+            sinc * w
+        })
+        .collect();
+    let sum: f64 = h.iter().sum();
+    for v in &mut h {
+        *v /= sum;
+    }
+    h.resize(CLIP_TAPS, 0.0);
+    h
+}
+
+pub struct Clip {
+    input: f64,
+    ceiling: f64,
+    knee: f64,
+    h: Vec<f64>,
+    /// Per channel: the last inputs (for the polyphase interpolator) and the
+    /// last clipped oversampled values (for the decimator), newest last.
+    hist: [VecDeque<f64>; 2],
+    over: [VecDeque<f64>; 2],
+}
+
+impl Clip {
+    pub fn new(p: &ClipParams) -> Self {
+        let ceiling = db_to_gain(p.ceiling_db.min(0.0));
+        let taps_per_phase = CLIP_TAPS / CLIP_UP;
+        Self {
+            input: db_to_gain(p.input_db),
+            ceiling,
+            knee: ceiling * db_to_gain(-p.knee_db.clamp(0.1, 24.0)),
+            h: clip_filter(),
+            hist: [VecDeque::from(vec![0.0; taps_per_phase]), VecDeque::from(vec![0.0; taps_per_phase])],
+            // three more than the taps: the decimator reads the group's first value (4n), not
+            // its newest (4n + 3), so the delay is a whole 32 samples
+            over: [VecDeque::from(vec![0.0; CLIP_TAPS + CLIP_UP - 1]), VecDeque::from(vec![0.0; CLIP_TAPS + CLIP_UP - 1])],
+        }
+    }
+
+    fn shape(&self, x: f64) -> f64 {
+        let a = x.abs();
+        if a <= self.knee {
+            return x;
+        }
+        let room = self.ceiling - self.knee;
+        x.signum() * (self.knee + room * ((a - self.knee) / room).tanh())
+    }
+
+    fn sample(&mut self, ch: usize, x: f64) -> f64 {
+        let tpp = CLIP_TAPS / CLIP_UP;
+        self.hist[ch].pop_front();
+        self.hist[ch].push_back(x);
+        for phase in 0..CLIP_UP {
+            // y[4n + phase] = 4 * sum_k h[4k + phase] * x[n - k]
+            let mut acc = 0.0;
+            for k in 0..tpp {
+                acc += self.h[CLIP_UP * k + phase] * self.hist[ch][tpp - 1 - k];
+            }
+            let v = self.shape(acc * CLIP_UP as f64);
+            self.over[ch].pop_front();
+            self.over[ch].push_back(v);
+        }
+        // decimate: one output per four oversampled values
+        let mut acc = 0.0;
+        for (j, hj) in self.h.iter().enumerate() {
+            acc += hj * self.over[ch][CLIP_TAPS - 1 - j];
+        }
+        acc
+    }
+}
+
+impl Processor for Clip {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+            let (xl, xr) = (*a as f64 * self.input, *b as f64 * self.input);
+            *a = self.sample(0, xl) as f32;
+            *b = self.sample(1, xr) as f32;
+        }
+    }
+}
+
 /// The constant-power pan law, normalised to unity at centre: centre
 /// leaves both channels untouched, hard left is +3 dB left and silent right.
 pub fn pan_gains(pan: f64) -> (f64, f64) {
@@ -555,6 +654,28 @@ mod tests {
         let peak = l.iter().chain(&r).fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(peak <= ceiling * 1.000_01, "peak {peak} over {ceiling}");
         assert!(peak > ceiling * 0.95, "limiter is not doing anything: {peak}");
+    }
+
+    #[test]
+    fn the_clipper_leaves_quiet_signal_alone_and_holds_loud_peaks_near_its_ceiling() {
+        let tone = |amp: f64| -> Vec<f32> {
+            (0..48_000).map(|i| (amp * (2.0 * PI * 997.0 * i as f64 / FS).sin()) as f32).collect()
+        };
+        // under the knee: the same tone, 32 samples later
+        let mut c = Clip::new(&ClipParams { ceiling_db: -1.0, knee_db: 3.0, input_db: 0.0 });
+        let quiet = tone(0.3);
+        let (mut l, mut r) = (quiet.clone(), quiet.clone());
+        c.process(&mut l, &mut r);
+        let worst = (1000..47_000).map(|i| (l[i] - quiet[i - 32]).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 2e-3, "quiet signal changed by {worst}");
+        // 12 dB over the ceiling: held near it (a little overshoot from the filters is allowed)
+        let mut c = Clip::new(&ClipParams { ceiling_db: -1.0, knee_db: 3.0, input_db: 12.0 });
+        let (mut l, mut r) = (tone(0.89), tone(0.89));
+        c.process(&mut l, &mut r);
+        let peak = l[1000..].iter().fold(0.0f32, |m, x| m.max(x.abs())) as f64;
+        let ceiling = db_to_gain(-1.0);
+        assert!(peak < ceiling * db_to_gain(0.5), "peak {peak} far over {ceiling}");
+        assert!(peak > ceiling * db_to_gain(-1.0), "clipper not reaching its ceiling: {peak}");
     }
 
     #[test]

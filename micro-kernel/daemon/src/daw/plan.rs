@@ -38,7 +38,7 @@
 //!
 //! Changes: `mute` (or `drop`), `solo`, `gain <dB>` (a change, so `gain -6`
 //! is 6 dB down), `pan <-1..1>`, or an effect (`eq`, `compressor`,
-//! `saturate`, `delay`, `reverb`, `width`, `limiter`) followed by any of its
+//! `saturate`, `delay`, `reverb`, `width`, `limiter`, `clip`) followed by any of its
 //! parameters as `name value`. Several changes share a line, separated by
 //! semicolons. A change holds for the whole pass, or `from <time>` and/or
 //! `to <time>` (song time, or `bar N`).
@@ -55,7 +55,7 @@ pub const KEYWORDS: &[&str] = &[
     "plan", "range", "preroll", "pass", "play", "keep", "loop", "to", "from", "bar", "bars", "bus", "master", "mute", "drop",
     "solo", "gain", "pan",
 ];
-pub const EFFECTS: &[&str] = &["eq", "compressor", "saturate", "delay", "reverb", "width", "limiter"];
+pub const EFFECTS: &[&str] = &["eq", "compressor", "saturate", "delay", "reverb", "width", "limiter", "clip"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]

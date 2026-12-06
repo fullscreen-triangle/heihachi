@@ -58,6 +58,74 @@ pub struct LaunchOptions {
     pub port: u16,
     pub open_browser: bool,
     pub token: String,
+    /// Started with no window (the installed app): what would go to the
+    /// console goes to `.heihachi/studio.log` in the home instead.
+    pub windowless: bool,
+}
+
+/// Send this process's stdout and stderr to `.heihachi/studio.log` (the
+/// previous run's log is kept as `studio.prev.log`). For the windowless app,
+/// where there is no console to print to.
+pub fn log_to_file(home: &Path) {
+    let dir = home.join(".heihachi");
+    let _ = std::fs::create_dir_all(&dir);
+    let log = dir.join("studio.log");
+    let _ = std::fs::rename(&log, dir.join("studio.prev.log"));
+    let Ok(file) = std::fs::File::create(&log) else { return };
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        extern "system" {
+            fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+        }
+        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+        const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+        if let Ok(second) = file.try_clone() {
+            // the handles live as long as the process; std looks them up on every write
+            unsafe {
+                SetStdHandle(STD_OUTPUT_HANDLE, file.into_raw_handle() as _);
+                SetStdHandle(STD_ERROR_HANDLE, second.into_raw_handle() as _);
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::IntoRawFd;
+        extern "C" {
+            fn dup2(from: i32, to: i32) -> i32;
+        }
+        let fd = file.into_raw_fd();
+        unsafe {
+            dup2(fd, 1);
+            dup2(fd, 2);
+        }
+    }
+}
+
+/// Tell someone who started the windowless app why it stopped: a dialog,
+/// since there is no console to read.
+pub fn alert(message: &str) {
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (text, caption) = (wide(message), wide("Heihachi Studio"));
+        // MB_OK | MB_ICONERROR
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x10);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let quoted = message.replace('\\', "\\\\").replace('"', "\\\"");
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &format!("display alert \"Heihachi Studio\" message \"{quoted}\" as critical")])
+            .status();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    eprintln!("{message}");
 }
 
 pub fn default_home() -> PathBuf {
@@ -121,7 +189,9 @@ fn checkout() -> PathBuf {
 /// targets and searches written for them; or an empty project.
 fn seed(projects_root: &Path) -> Result<String, String> {
     let stems = checkout().join("samples").join("NEONLIGHT-SPRECH FUNK_Remix Stems");
-    if stems.is_dir() {
+    // the installable app (--features gui) never reaches into the checkout it
+    // was built from: those stems are not ours to hand out
+    if !cfg!(feature = "gui") && stems.is_dir() {
         let (session, report) =
             import::import_folder(&stems, "sprechfunk-remix", 174.0, &[], Some("DSCOPE004"))?;
         let dir = projects_root.join("sprechfunk-remix");
@@ -166,11 +236,16 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
     std::fs::create_dir_all(home.join(".heihachi"))?;
 
     if let Some(inst) = running_instance(&home).await {
+        // a second click on the app: show the studio that is already running
+        // (its log is left alone)
         println!("  Heihachi Studio is already running on port {}; opening it.", inst.port);
         if opts.open_browser {
             open_browser(&url_for(inst.port, &inst.token));
         }
         return Ok(());
+    }
+    if opts.windowless {
+        log_to_file(&home);
     }
 
     if list_projects(&projects_root).is_empty() {
@@ -257,7 +332,7 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
         );
     }
     println!("  ───────────────────────────────────────────────");
-    println!("  Close this window to stop the studio.");
+    println!("  Quit from the studio's title bar (or close this window) to stop it.");
     println!();
     if opts.open_browser {
         open_browser(&url);
@@ -324,6 +399,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/app/tags/resolve", post(resolve_tags))
         .route("/api/app/tags/deposit", post(deposit_tags))
         .route("/api/assist/providers", get(providers))
+        .route("/api/app/keys", post(set_key))
+        .route("/api/app/quit", post(quit))
         .route("/api/assist/models", get(models))
         .route("/api/assist/chat", post(chat))
         .fallback(assets)
@@ -1372,7 +1449,7 @@ pass the djembe, dry then in a room
 -- pass <name>                one variation; `play 4` loops it four times
 --   <track id | bus <id> | master | "the hats">: <change> [from <time>] [to <time>]
 --   changes: mute, solo, gain -6, pan -0.5, or an effect with parameters:
---            eq, compressor, saturate, delay, reverb, width, limiter
+--            eq, compressor, saturate, delay, reverb, width, limiter, clip
 --   keep                     start from the previous pass's changes
 
 range 0:00 to 0:08
@@ -1506,6 +1583,8 @@ fn default_keep() -> Keep {
 
 /// How many revisions keep their audio. Reports are kept for every one.
 const KEEP_AUDIO: usize = 8;
+/// How many of those keep their bus and track files too; older ones keep the master.
+const KEEP_PARTS: usize = 2;
 
 async fn start_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<RenderRequest>) -> Response {
     guard!(app, headers);
@@ -1546,7 +1625,7 @@ async fn start_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body
         match result {
             Ok(report) => {
                 if let Some(p) = app2.project.read().await.as_ref() {
-                    p.prune(KEEP_AUDIO);
+                    p.prune(KEEP_AUDIO, KEEP_PARTS);
                 }
                 commit_render(&app2, &name, &report).await;
                 broadcast(&app2, serde_json::json!({ "kind": "render", "state": "done", "revision": rev2, "report": report }));
@@ -1942,6 +2021,50 @@ async fn media_reference(State(app): State<Arc<App>>, Query(q): Query<TokenQuery
 async fn providers(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     guard!(app, headers);
     Json(app.assist.providers()).into_response()
+}
+
+#[derive(Deserialize)]
+struct KeyRequest {
+    provider: String,
+    /// The key; empty or missing removes it.
+    key: Option<String>,
+}
+
+/// Set a provider's key from the page. It is written to keys.env in the
+/// studio home and then tried against the provider's model list, so a
+/// mistyped key is reported at once. The key never comes back.
+async fn set_key(State(app): State<Arc<App>>, headers: HeaderMap, Json(req): Json<KeyRequest>) -> Response {
+    guard!(app, headers);
+    let file = app.home.join("keys.env");
+    if let Err(e) = app.assist.set_key(&file, &req.provider, req.key.as_deref()).await {
+        return err(StatusCode::BAD_REQUEST, e);
+    }
+    let removed = req.key.as_deref().map(str::trim).unwrap_or("").is_empty();
+    let check = if removed {
+        None
+    } else {
+        Some(match app.assist.models(&req.provider).await {
+            Ok(m) => serde_json::json!({ "ok": true, "models": m.len() }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        })
+    };
+    Json(serde_json::json!({ "providers": app.assist.providers(), "check": check })).into_response()
+}
+
+/// Stop the studio (the page's Quit). The answer goes out first.
+async fn quit(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    if app.rendering.load(Ordering::SeqCst) {
+        return err(StatusCode::CONFLICT, "a render is running; quit when it has finished");
+    }
+    let file = instance_file(&app.home);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let _ = std::fs::remove_file(file);
+        println!("  quit from the page");
+        std::process::exit(0);
+    });
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 #[derive(Deserialize)]

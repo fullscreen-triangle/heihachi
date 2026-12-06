@@ -91,20 +91,43 @@ impl Project {
         out
     }
 
-    /// Delete the audio of all but the newest `keep` revisions. Reports and
-    /// frame tables are kept: the record of a revision outlives its audio.
-    pub fn prune(&self, keep: usize) {
-        let mut revs: Vec<PathBuf> = std::fs::read_dir(self.bounces())
-            .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
-            .unwrap_or_default();
-        revs.sort();
-        let n = revs.len();
-        for dir in revs.into_iter().take(n.saturating_sub(keep)) {
-            if let Ok(d) = std::fs::read_dir(&dir) {
-                for f in d.flatten() {
-                    if f.path().extension().and_then(|e| e.to_str()) == Some("wav") {
-                        let _ = std::fs::remove_file(f.path());
-                    }
+    /// Delete the audio of all but the newest `keep` revisions, and the bus
+    /// and track files of all but the newest `keep_parts`: each of those is a
+    /// full-length WAV, so a render that kept its buses is eight masters' worth
+    /// of disk. Reports and frame tables are kept: the record of a revision
+    /// outlives its audio.
+    pub fn prune(&self, keep: usize, keep_parts: usize) {
+        prune_bounces(&self.bounces(), keep, keep_parts);
+    }
+}
+
+/// See [`Project::prune`]: `bounces` holds one folder per revision (`r0001`, …);
+/// other folders there (audition pairs and the like) are left alone.
+pub fn prune_bounces(bounces: &Path, keep: usize, keep_parts: usize) {
+    let is_rev = |p: &Path| {
+        p.is_dir()
+            && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.len() > 1 && n.starts_with('r') && n[1..].bytes().all(|b| b.is_ascii_digit())
+            })
+    };
+    let mut revs: Vec<PathBuf> = std::fs::read_dir(bounces)
+        .map(|d| d.flatten().map(|e| e.path()).filter(|p| is_rev(p)).collect())
+        .unwrap_or_default();
+    revs.sort();
+    let n = revs.len();
+    for (i, dir) in revs.into_iter().enumerate() {
+        let age = n - 1 - i; // 0 = newest
+        if age < keep_parts {
+            continue;
+        }
+        let all = age >= keep;
+        if let Ok(d) = std::fs::read_dir(&dir) {
+            for f in d.flatten() {
+                let path = f.path();
+                let wav = path.extension().and_then(|e| e.to_str()) == Some("wav");
+                let master = path.file_name().and_then(|n| n.to_str()) == Some("master.wav");
+                if wav && (all || !master) {
+                    let _ = std::fs::remove_file(path);
                 }
             }
         }
@@ -123,4 +146,38 @@ pub fn list_projects(root: &Path) -> Vec<String> {
         .unwrap_or_default();
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pruning_keeps_the_newest_parts_then_masters_then_only_reports() {
+        let dir = std::env::temp_dir().join(format!("heihachi-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for r in 1..=5 {
+            let rev = dir.join(format!("r{r:04}"));
+            std::fs::create_dir_all(&rev).unwrap();
+            for f in ["master.wav", "bus-drums.wav", "render.json"] {
+                std::fs::write(rev.join(f), b"x").unwrap();
+            }
+        }
+        let other = dir.join("swing-preacher");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("a.wav"), b"x").unwrap();
+        prune_bounces(&dir, 3, 1);
+        assert!(other.join("a.wav").exists(), "a folder that is not a revision is left alone");
+        let has = |r: u32, f: &str| dir.join(format!("r{r:04}")).join(f).exists();
+        // r0005 is the newest: everything; r0003-r0004 keep the master; r0001-r0002 keep only the report
+        assert!(has(5, "master.wav") && has(5, "bus-drums.wav"));
+        for r in [3, 4] {
+            assert!(has(r, "master.wav") && !has(r, "bus-drums.wav"), "r{r}");
+        }
+        for r in [1, 2] {
+            assert!(!has(r, "master.wav") && !has(r, "bus-drums.wav"), "r{r}");
+        }
+        assert!((1..=5).all(|r| has(r, "render.json")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

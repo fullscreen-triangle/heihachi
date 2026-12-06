@@ -1,0 +1,81 @@
+# Heihachi Studio installers for Windows and macOS.
+#
+# Runs only when started by hand (Build → Pipelines → Run pipeline) or for a
+# tag `studio-v<version>`, so ordinary pushes spend no compute minutes. The
+# installers are the job artifacts (Windows: job `windows`, macOS: job `macos`).
+#
+# The web app is built once, on Linux, and embedded by both kernel builds. It
+# bundles spectacular (public, branch `rebuild`) from source; SPECTACULAR_REF
+# pins the commit the studio was last built against.
+#
+# macOS runners exist on GitLab.com only for Premium and Ultimate, so the macOS
+# job waits to be started by hand and may fail without blocking Windows.
+# okgg is not bundled here (its source has no remote); the installers then work
+# without witnessed values in tags.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_TAG =~ /^studio-v/
+
+stages: [web, installers]
+
+variables:
+  SPECTACULAR_REF: fe7ff38b11e819fafb0e121160f6cb392571d752
+
+web:
+  stage: web
+  image: node:22-bookworm
+  variables:
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
+    RUSTUP_HOME: $CI_PROJECT_DIR/.rustup-home
+    SPECTACULAR: $CI_PROJECT_DIR/.spectacular
+  cache:
+    key: web-tools
+    paths: [.cargo-home/bin, .cargo-home/registry, .rustup-home]
+  script:
+    - command -v "$CARGO_HOME/bin/cargo" || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
+    - export PATH="$CARGO_HOME/bin:$PATH"
+    - rustup target add wasm32-unknown-unknown
+    - command -v wasm-pack || cargo install wasm-pack --locked
+    - git clone --filter=blob:none --no-checkout https://github.com/fullscreen-triangle/spectacular.git "$SPECTACULAR"
+    - git -C "$SPECTACULAR" checkout --quiet "$SPECTACULAR_REF"
+    # spectacular's own order: the WebAssembly package first, then the workspace
+    - (cd "$SPECTACULAR" && npm run build:wasm && npm ci)
+    - cd web && npm ci && npx vite build
+  artifacts:
+    paths: [web/dist]
+    expire_in: 1 week
+
+windows:
+  stage: installers
+  needs: [web]
+  tags: [saas-windows-medium-amd64]
+  script:
+    - Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
+    - $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    - $vc = if (Test-Path $vswhere) { & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { "" }
+    - if (-not $vc) { choco install visualstudio2022buildtools -y --no-progress --package-parameters "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" }
+    - if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe; .\rustup-init.exe -y --profile minimal; $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path" }
+    - if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+    - ./packaging/build-windows.ps1 -SkipWeb
+  artifacts:
+    paths: [dist/HeihachiStudio-*-windows-setup.exe]
+    expire_in: 90 days
+
+macos:
+  stage: installers
+  needs: [web]
+  tags: [saas-macos-medium-m1]
+  image: macos-14-xcode-15
+  when: manual
+  allow_failure: true
+  script:
+    - command -v cargo || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    - source "$HOME/.cargo/env"
+    - rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    - VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' daemon/Cargo.toml | head -1)
+    - bash packaging/macos/build-app.sh "$VERSION"
+  artifacts:
+    paths: [dist/HeihachiStudio-*-macos.dmg]
+    expire_in: 90 days

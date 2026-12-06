@@ -430,6 +430,15 @@ table.as-table tr:hover td { cursor: default; }
 .modal { margin-top: 10vh; width: 560px; background: var(--bg-side); border: 1px solid #454545; border-radius: 6px; padding: 18px 20px; box-shadow: 0 8px 32px #000c; }
 .modal h2 { margin: 0 0 6px; font-weight: 400; font-size: 18px; color: var(--fg-bright); }
 .modal label { display: block; font-size: 12px; color: var(--fg-dim); margin: 10px 0 3px; }
+.key-row { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.key-row .row { margin-top: 6px; align-items: center; }
+.key-row .input { flex: 1; }
+.key-head { display: flex; align-items: center; gap: 6px; }
+.key-head a { margin-left: auto; font-size: 12px; color: var(--blue-hi); }
+.hint.ok { color: #89d185; }
+.hint.warn { color: #cca700; }
+.welcome-steps { padding-left: 20px; }
+.welcome-steps li { margin: 10px 0; }
 .browse-list { max-height: 200px; overflow: auto; border: 1px solid var(--border); margin-top: 4px; background: var(--bg); }
 .browse-row { display: flex; align-items: center; gap: 6px; padding: 2px 8px; cursor: pointer; }
 .browse-row:hover { background: var(--bg-hover); }

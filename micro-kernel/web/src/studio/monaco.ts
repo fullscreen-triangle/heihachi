@@ -55,6 +55,7 @@ export const PLAN_EFFECTS: Record<string, [string, string][]> = {
   reverb: [['size', '0..1 room size'], ['damping', '0..1 high absorption'], ['predelay_ms', 'ms'], ['width', '0..1'], ['mix', '0..1']],
   width: [['width', 'side gain: 0 mono, 1 unchanged, 2 twice as wide'], ['mono_below_hz', 'Hz; 0 is off']],
   limiter: [['ceiling_db', 'dBFS'], ['release_ms', 'ms'], ['lookahead_ms', 'ms'], ['input_db', 'gain into the limiter, dB']],
+  clip: [['input_db', 'gain into the clipper, dB'], ['ceiling_db', 'dBFS the shoulder approaches'], ['knee_db', 'dB under the ceiling where it starts to bend']],
 };
 /** Track and bus ids for completion, set by the page when the session loads. */
 const planContext = { tracks: [] as { id: string; name: string }[], buses: [] as string[] };

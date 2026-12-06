@@ -26,6 +26,7 @@ import { PadTab } from './views/pad';
 import { graphView, marginsPanel, outputPanel, problemsPanel, rendersView } from './views/panels';
 import { tagsView } from './views/tags';
 import { ExamplesTab } from './views/examples';
+import { quitPage, settingsDialog, welcomeDialog } from './views/settings';
 import { button, icon, Workbench } from './workbench';
 
 function fatal(title: string, detail: string) {
@@ -352,6 +353,20 @@ async function main() {
       ]),
     );
   });
+  const openSettings = () => settingsDialog(store, () => void chat.loadProviders());
+  const settingsBtn = button('', openSettings, { cls: 'icon-btn tb', icon: 'key', title: 'Settings: assistant keys' });
+  const quitBtn = button('', async () => {
+    if (!confirm('Quit Heihachi Studio?')) return;
+    looper.stop();
+    plans.stop();
+    player.stop();
+    try {
+      await api.quit();
+      quitPage();
+    } catch (e) {
+      store.say(`quit: ${(e as Error).message}`, 'warn');
+    }
+  }, { cls: 'icon-btn tb', icon: 'power', title: 'Quit the studio' });
   const clock = el('span', { class: 'tb-clock' }, ['0:00.0']);
   const abBtn = button('', () => player.ab(), { cls: 'btn small ab', title: 'A/B: switch between your render and the reference at the same moment (A)' });
   wb.titlebar.append(
@@ -374,7 +389,14 @@ async function main() {
     renderBtn,
     progress,
     el('span', { class: 'grow' }),
+    settingsBtn,
+    quitBtn,
   );
+  // first run: nothing imported yet
+  if (!store.session?.tracks.length && !sessionStorage.getItem('welcomed')) {
+    sessionStorage.setItem('welcomed', '1');
+    setTimeout(() => welcomeDialog(store, openSettings), 300);
+  }
   const drawTitle = () => {
     const s = store.session;
     const len = store.songLength();
@@ -407,9 +429,70 @@ async function main() {
       const r = await api.render(keep.value as 'master' | 'buses' | 'all');
       store.progress = { revision: r.revision, fraction: 0 };
       store.emit('render-progress');
+      watchRender();
     } catch (e) {
       store.say(`render: ${(e as Error).message}`, 'error');
     }
+  }
+
+  // A render ends with one live message. A tab that was reconnecting or fell
+  // behind at that moment never hears it: the loader stays and the new master
+  // is never loaded. So while a render shows as running, the page also asks
+  // the kernel, and asks again whenever the connection comes back.
+  let announced: string | null = null;
+  const renderDone = (revision: string, rep?: { elapsed_ms: number; margins: { state: string }[] }) => {
+    store.progress = null;
+    store.emit('render-progress');
+    if (announced === revision) return;
+    announced = revision;
+    void store.loadRenders().then(() => {
+      const r = rep ?? store.renders.find((x) => x.revision === revision);
+      if (r) {
+        const out = r.margins.filter((m) => m.state === 'outside').length;
+        store.say(`rendered ${revision} in ${(r.elapsed_ms / 1000).toFixed(1)} s · ${r.margins.length} margins, ${out} outside`);
+      }
+      void store.loadMargins();
+      if (player.source !== 'reference') player.load(revision);
+    });
+    void store.loadTree();
+  };
+  let watching = 0;
+  const checkRender = async () => {
+    try {
+      const st = await api.renderStatus();
+      if (st.rendering) {
+        const rev = st.progress?.revision;
+        if (rev) {
+          store.progress = { revision: rev, fraction: Math.max(Number(st.progress?.fraction ?? 0), store.progress?.fraction ?? 0) };
+          store.emit('render-progress');
+        }
+        return true;
+      }
+      if (store.progress) {
+        const rev = store.progress.revision;
+        await store.loadRenders();
+        if (store.renders.some((x) => x.revision === rev)) renderDone(rev);
+        else {
+          store.progress = null;
+          store.emit('render-progress');
+          store.say(`render ${rev} stopped without a result; see the output panel`, 'warn');
+        }
+      }
+    } catch {
+      return true; // the kernel is unreachable for now: keep asking
+    }
+    return false;
+  };
+  function watchRender() {
+    if (watching) return;
+    watching = window.setInterval(() => {
+      void checkRender().then((running) => {
+        if (!running && watching) {
+          window.clearInterval(watching);
+          watching = 0;
+        }
+      });
+    }, 4000);
   }
   store.on('render-progress', () => {
     const p = store.progress;
@@ -426,6 +509,7 @@ async function main() {
   const statusMaster = el('span', { class: 'sb-item', title: 'The latest render and the reference, as measured' });
   const statusAssist = el('span', { class: 'sb-item clickable', title: 'Chat' });
   statusAssist.addEventListener('click', () => {
+    if (!store.info?.providers.some((p) => p.available)) return openSettings();
     wb.center.activate(chat);
     chat.focus();
   });
@@ -467,17 +551,13 @@ async function main() {
         if (ev.state === 'started' || ev.state === 'progress') {
           store.progress = { revision: String(ev.revision), fraction: Number(ev.fraction ?? 0) };
           store.emit('render-progress');
+          watchRender();
+        } else if (ev.state === 'done') {
+          renderDone(String(ev.revision), ev.report as { elapsed_ms: number; margins: { state: string }[] });
         } else {
           store.progress = null;
           store.emit('render-progress');
-          if (ev.state === 'done') {
-            const rep = ev.report as { elapsed_ms: number; margins: { state: string }[] };
-            const out = rep.margins.filter((m) => m.state === 'outside').length;
-            store.say(`rendered ${ev.revision} in ${(rep.elapsed_ms / 1000).toFixed(1)} s · ${rep.margins.length} margins, ${out} outside`);
-            void store.loadRenders().then(() => store.loadMargins());
-            void store.loadTree();
-            if (player.source !== 'reference') player.load(String(ev.revision));
-          } else store.say(`render ${ev.revision} failed: ${ev.error}`, 'error');
+          store.say(`render ${ev.revision} failed: ${ev.error}`, 'error');
         }
         break;
       case 'session':
@@ -510,7 +590,11 @@ async function main() {
         break;
     }
   });
-  api.connect(() => drawStatus());
+  api.connect((up) => {
+    drawStatus();
+    // back after a gap: a render may have started or ended while away
+    if (up) void checkRender().then((running) => running && watchRender());
+  });
   drawStatus();
 
   // ── keyboard ─────────────────────────────────────────────────────────
