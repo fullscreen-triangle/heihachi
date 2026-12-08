@@ -11,6 +11,7 @@
 //! amount…); [`pad`] maps the pad's X and Y onto them, as the ten programs of
 //! the pad did in JavaScript before this crate.
 
+pub mod catalogue;
 pub mod m;
 pub mod ops;
 pub mod pad;

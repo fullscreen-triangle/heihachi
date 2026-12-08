@@ -2219,8 +2219,9 @@ async fn chat(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<
         },
     };
     let system = format!(
-        "{}\n\nThe studio now:\n{}\n\nWhat the user's editor shows:\n{}",
+        "{}\n{}\nThe studio now:\n{}\n\nWhat the user's editor shows:\n{}",
         assist::SYSTEM,
+        crate::lang::sangoma::operator_reference(),
         studio_context(&app).await,
         serde_json::to_string_pretty(&body.context).unwrap_or_default()
     );

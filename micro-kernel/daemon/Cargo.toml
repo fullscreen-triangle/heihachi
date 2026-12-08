@@ -38,6 +38,9 @@ notify-debouncer-full = "0.3"
 
 # audio decoding for analysis rungs
 hound = "3.5"
+
+# the operators the pad plays and renders run (one implementation)
+sangoma-dsp = { path = "../sangoma-dsp" }
 rustfft = "6"
 
 # outbound http to ollama

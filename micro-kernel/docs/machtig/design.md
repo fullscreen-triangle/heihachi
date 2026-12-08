@@ -36,16 +36,18 @@ species reese {
 }
 
 -- a construct takes its input from a track (audio) or a MIDI clip
-construct lead from track(top-synth) {
+construct lead from track(top-synth) into new {
   stage follow := follow(pitch, envelope)          -- audio -> pitch + level
   stage voice  := species(reese)                    -- resynthesised by the species
-  stage cut    := filter(low, cutoff: 1800#10, resonance: 0.4#0.01)
+  stage cut    := filter(low, cutoff: 1800#10, q: 2.0#0.01)
   stage dirt   := drive(amount: 0.3#0.01) gain -2.0
   stage space  := delay(beats: 0.75, feedback: 0.35#0.01, mix: 0.2#0.01)
 
+  set cut.cutoff 1200#10 at bar 50.25             -- a pad take, as code
+
   target {                                          -- measured after the render
     centroid    <= 2500.0#10.77
-    correlation >= 0.70#0.0003
+    correlation >= 0.70#0.01
   }
 }
 
@@ -181,7 +183,16 @@ contribute changes to the live set from where they are.
    JavaScript, frozen in `tests/reference/`) and `tests/browser.mjs` (Chromium's
    AudioWorklet = native bit for bit) pass.
 2. Grammar: `stage x := op(...)`, `construct … from track(…)/midi(…)`, `pad` block,
-   `set … at …` lines. Checker rules for parameter ranges and resolutions.
+   `set … at …` lines. Checker rules for parameter ranges and resolutions. **Done
+   2026-12-08**: the operators' parameters, units, ranges, defaults and resolutions are
+   one table, `sangoma-dsp/src/catalogue.rs`; the checker reads it (`rule:param-range`,
+   `rule:param-resolution`, `rule:param-known`, `rule:operator-known`,
+   `rule:signal-kind` for audio vs pitch-and-level, `rule:stage-ref`, `rule:pad-*`,
+   `rule:set-bar`), and so do the assistant's prompts. A filter's resonance is written
+   as `q` (0.5..16), the unit the operator uses. The ten pad programs, written as ten
+   constructs with pads over the ranges the pad sweeps, are accepted (a test).
+   `follow`, `species`, `drive`, `width`, `pitch` and `formant` are checked but warn
+   that they do not sound yet.
 3. Render a construct in the kernel; pad worklet runs the wasm; takes saved as code.
 4. Trackpad: the kernel's touchpad reader (Windows first, then macOS), pad mode with
    pointer lock, the relative fallback.

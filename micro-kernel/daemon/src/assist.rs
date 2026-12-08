@@ -645,6 +645,7 @@ sangoma (.sgn)
 - floor <number>            the ambient resolution; every target's #floor must be >= it
 - medium air { ceiling: -1.0 }
 - construct <name> { stage <name> [gain <dB>] [latency <samples>] ...  target { <name> <op> <value>#<floor> ... }  via { rung <name> at <power> >> ... } }
+- A stage can be an operator that makes sound: stage <name> := <operator>(...). The operators, the pad block and set lines are listed below these instructions.
 - Target names are single identifiers: integrated, true_peak, lra, short_term_max, momentary_max, peak, rms, crest, sounding, correlation, centroid, low_ratio. Dotted names are a syntax error.
 - Every target value needs #floor, and the floor cannot be zero. Do not claim a resolution finer than the instrument: true_peak #0.7 at best, centroid #10.77 at 44.1 kHz, levels #0.0001.
 - Rules the compiler enforces are physical only: floors, headroom against the ceiling, latency, reachability.

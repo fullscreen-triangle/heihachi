@@ -85,13 +85,20 @@ Hard rules:
 - Target properties should be drawn from: crest, midrange, width, peak, rms,
   centroid, low_ratio.
 - Use at least three rungs with differing powers.
+- A stage may be a bare name, or an operator: stage <name> := <operator>(...).
+  Take the construct from a track or a midi clip when it makes or changes sound.
 
+<OPERATORS>
 The request:
 "#;
 
 pub async fn compose(ollama: &Ollama, language: &str, request: &str) -> Composed {
     let is_sangoma = language == "sangoma";
-    let prompt = if is_sangoma { SANGOMA_PROMPT } else { MISHIMA_PROMPT };
+    let prompt = if is_sangoma {
+        SANGOMA_PROMPT.replace("<OPERATORS>", &sangoma::operator_reference())
+    } else {
+        MISHIMA_PROMPT.to_string()
+    };
     let raw = ollama.write_source(&format!("{prompt}{request}\n")).await;
 
     let (source, note) = match raw {

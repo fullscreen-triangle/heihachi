@@ -23,7 +23,7 @@ export { monaco };
 const SANGOMA = [
   'floor', 'medium', 'species', 'source', 'motion', 'construct', 'stage', 'chain', 'assemble',
   'from', 'target', 'via', 'rung', 'at', 'observe', 'assert', 'emit', 'let', 'as', 'ceiling',
-  'gain', 'latency', 'clap',
+  'gain', 'latency', 'clap', 'into', 'pad', 'set', 'to', 'bar', 'exp',
 ];
 const MISHIMA = [
   'floor', 'module', 'probe', 'commit', 'seek', 'not', 'toward', 'via', 'until', 'closure',

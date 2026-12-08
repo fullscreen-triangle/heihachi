@@ -39,8 +39,8 @@ pub struct LexError {
 }
 
 const OPS: &[&str] = &[
-    ">>", ":=", "<=", ">=", "==", "!=", "||", "{", "}", "(", ")", "[", "]", ",",
-    ":", ".", "<", ">", "#",
+    ">>", ":=", "<=", ">=", "==", "!=", "||", "->", "{", "}", "(", ")", "[", "]", ",",
+    ":", ".", "<", ">", "#", "-",
 ];
 
 fn is_ident_start(c: char) -> bool {
@@ -249,6 +249,13 @@ mod tests {
         let toks = lex("6.0#0.5", &kw()).unwrap();
         assert_eq!(toks[0].value, Some(6.0));
         assert_eq!(toks[0].floor, Some(0.5));
+    }
+
+    #[test]
+    fn arrows_and_hyphenated_names_lex() {
+        let toks = lex("x -> top-synth", &kw()).unwrap();
+        let texts: Vec<&str> = toks.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["x", "->", "top", "-", "synth", ""]);
     }
 
     #[test]
