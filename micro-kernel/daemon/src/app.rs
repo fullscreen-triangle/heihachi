@@ -25,6 +25,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 
+use crate::lang::sangoma;
 use crate::assist::{self, Assist, Message};
 use crate::daw::render::{self, Keep, RenderReport};
 use crate::daw::session::{Insert, Session, Strip};
@@ -375,6 +376,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/app/pad/print", post(pad_print).layer(axum::extract::DefaultBodyLimit::max(256 << 20)))
         .route("/api/app/pad/undo", post(pad_undo))
         .route("/api/app/pad/history", get(pad_history))
+        .route("/api/app/pad/take", post(pad_take).layer(axum::extract::DefaultBodyLimit::max(32 << 20)))
+        .route("/api/app/sangoma/print", post(sangoma_print))
         .route("/api/app/browse", get(browse))
         .route("/media/stem/:id", get(media_stem))
         .route("/media/bounce/:rev/:file", get(media_bounce))
@@ -2432,4 +2435,131 @@ async fn pad_history(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
     guard!(app, headers);
     let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
     Json(crate::daw::pad::history(&dir)).into_response()
+}
+
+#[derive(Deserialize)]
+struct TakeMove {
+    /// Frames from the start of the span.
+    p: f64,
+    x: f64,
+    y: f64,
+    touch: f64,
+    program: i32,
+}
+
+#[derive(Deserialize)]
+struct TakeRequest {
+    track: String,
+    from_bar: u32,
+    to_bar: u32,
+    moves: Vec<TakeMove>,
+}
+
+/// The errors of a check, one per line, for a refusal.
+fn refusals(res: &crate::lang::CheckResult) -> String {
+    res.diagnostics
+        .iter()
+        .filter(|d| d.severity == crate::lang::Severity::Error)
+        .map(|d| format!("line {}: {} ({})", d.line, d.message, d.remedy))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// A pad take becomes code: written to sangoma/takes/<track>-<n>.sgn as a
+/// construct, checked, and printed into the track by rendering that file.
+async fn pad_take(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<TakeRequest>) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(track) = p.session.tracks.iter().find(|t| t.id == body.track).cloned() else { return err(StatusCode::NOT_FOUND, "no such track") };
+    if body.from_bar < 1 || body.to_bar < body.from_bar {
+        return err(StatusCode::BAD_REQUEST, "bars count from 1, and the last is not before the first");
+    }
+    let moves: Vec<sangoma_dsp::take::Move> =
+        body.moves.iter().map(|m| sangoma_dsp::take::Move { frame: m.p, x: m.x, y: m.y, touch: m.touch, program: m.program }).collect();
+    let dir = p.dir.clone();
+    let (path, n) = crate::daw::construct::next_take_path(&dir, &track.id);
+    let source = match crate::daw::construct::take_source(&p.session, &track, (body.from_bar, body.to_bar), &moves, n) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    let prog = match sangoma::parse(&source) {
+        Ok(prog) => prog,
+        Err(d) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("the take did not parse: {}", d.message)),
+    };
+    let res = sangoma::check(&prog, 0.8, 0.001);
+    if !res.accepted {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("the take did not check: {}", refusals(&res)));
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&path, &source) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    let mut next = p.session.clone();
+    let report = match tokio::task::block_in_place(|| crate::daw::construct::print(&dir, &mut next, &prog.constructs[0])) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return err(StatusCode::UNPROCESSABLE_ENTITY, e);
+        }
+    };
+    p.session = next;
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let rel = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    broadcast(&app, serde_json::json!({ "kind": "file", "path": rel }));
+    Json(serde_json::json!({ "print": report, "session": p.session, "file": rel, "source": source })).into_response()
+}
+
+#[derive(Deserialize)]
+struct SangomaPrintRequest {
+    /// A .sgn file in the project.
+    path: String,
+    /// Which construct, when the file has more than one that renders.
+    #[serde(default)]
+    construct: Option<String>,
+}
+
+/// Render a construct of a .sgn file and print it where it says.
+async fn sangoma_print(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SangomaPrintRequest>) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    let Some(path) = project_path(&p.dir, &body.path) else { return err(StatusCode::BAD_REQUEST, "not a text file in this project") };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::NOT_FOUND, e.to_string()),
+    };
+    let prog = match sangoma::parse(&source) {
+        Ok(prog) => prog,
+        Err(d) => return err(StatusCode::UNPROCESSABLE_ENTITY, format!("line {}: {} ({})", d.line, d.message, d.remedy)),
+    };
+    let res = sangoma::check(&prog, 0.8, 0.001);
+    if !res.accepted {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, refusals(&res));
+    }
+    let renders: Vec<_> = prog.constructs.iter().filter(|c| c.input.is_some()).collect();
+    let c = match &body.construct {
+        Some(name) => prog.constructs.iter().find(|c| &c.name == name),
+        None if renders.len() == 1 => Some(renders[0]),
+        None if renders.is_empty() => return err(StatusCode::UNPROCESSABLE_ENTITY, "no construct here takes its input from a track"),
+        None => return err(StatusCode::UNPROCESSABLE_ENTITY, format!("name the construct to print: {}", renders.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "))),
+    };
+    let Some(c) = c.cloned() else { return err(StatusCode::NOT_FOUND, "no such construct") };
+    let dir = p.dir.clone();
+    let mut next = p.session.clone();
+    let report = match tokio::task::block_in_place(|| crate::daw::construct::print(&dir, &mut next, &c)) {
+        Ok(r) => r,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    p.session = next;
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    Json(serde_json::json!({ "print": report, "session": p.session, "construct": c.name })).into_response()
 }

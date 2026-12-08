@@ -194,6 +194,20 @@ contribute changes to the live set from where they are.
    `follow`, `species`, `drive`, `width`, `pitch` and `formant` are checked but warn
    that they do not sound yet.
 3. Render a construct in the kernel; pad worklet runs the wasm; takes saved as code.
+   **Done 2026-12-09**: `sangoma-dsp/src/chain.rs` renders a construct's stages in
+   series; `set` lines take effect at the next 128-frame block, as the worklet takes a
+   change, and glide as the pad glides (in each parameter's own scale, from the
+   catalogue: linear, log, or a jump for note values). Every operator has `on`
+   (0..1), what touch drives. A construct `from track(id) bars A to B` prints into its
+   track, `into track(…)`, or `into new`; Undo on the pad takes any of them back. The
+   pad's Print now sends the take to the kernel, which writes it as
+   `sangoma/takes/<track>-<n>.sgn` (one stage per program, one `set` line per change,
+   values to six significant figures) and prints by rendering that file; a `.sgn`
+   tab has Print. Measured against the live pad engine on the same take
+   (`take.rs` tests): unrounded, all ten programs within 1e-6 of peak; as written,
+   within -60 dB (-77 dB or identical) except crush (-34.5 dB: a crusher snaps to
+   quantisation steps, so any change of depth moves some samples by a whole step).
+   Targets are not measured after a render yet.
 4. Trackpad: the kernel's touchpad reader (Windows first, then macOS), pad mode with
    pointer lock, the relative fallback.
 5. machtig: set project, track analysis (beats, key, markers), the `.mix` language and

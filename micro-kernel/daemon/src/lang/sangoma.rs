@@ -149,6 +149,10 @@ pub struct Construct {
     pub output: Option<Output>,
     #[serde(default)]
     pub sets: Vec<SetLine>,
+    /// `bars A to B`: what a render covers, from the start of bar A to the
+    /// end of bar B (bars from 1).
+    #[serde(default)]
+    pub bars: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -406,8 +410,15 @@ fn parse_construct(p: &mut Parser) -> Result<Construct, Diagnostic> {
     let name = p.next().text;
     let mut input = None;
     let mut output = None;
+    let mut bars = None;
     loop {
-        if p.accept("from") {
+        if p.peek().text == "bars" {
+            p.next();
+            let (a, _) = p.number("the first bar", "bars 66 to 69")?;
+            p.expect("to")?;
+            let (b, _) = p.number("the last bar", "bars 66 to 69")?;
+            bars = Some((a, b));
+        } else if p.accept("from") {
             let kind = p.name("track or midi", "from track(top-synth)")?;
             let id = p.paren_id(&kind)?;
             input = Some(match kind.as_str() {
@@ -558,7 +569,7 @@ fn parse_construct(p: &mut Parser) -> Result<Construct, Diagnostic> {
             }
         }
     }
-    Ok(Construct { name, stages, targets, ladder, line, input, output, sets })
+    Ok(Construct { name, stages, targets, ladder, line, input, output, sets, bars })
 }
 
 /// Peak level after a chain of declared gains, and whether it clears.
@@ -618,7 +629,10 @@ pub fn check(
         });
 
         if c.targets.is_empty() {
-            diags.push(Diagnostic::error(
+            // material made from a track is judged by ear first; a construct
+            // bound to a bounce exists to state its targets
+            let make = if c.input.is_some() { Diagnostic::warning } else { Diagnostic::error };
+            diags.push(make(
                 "rule:target-required",
                 format!("construct `{}` declares no target", c.name),
                 "state what the finished sound must satisfy",
@@ -719,7 +733,8 @@ pub fn check(
 pub fn operator_reference() -> String {
     let mut out = String::from(
         "sangoma operators (stage <name> := <operator>(<words>, <param>: <value>#<resolution>, ...))\n\
-         - construct <name> from track(<track id>) | from midi(<clip id>) [into new | into track(<id>)] { stages, set lines, target, via }\n\
+         - construct <name> from track(<track id>) | from midi(<clip id>) [into new | into track(<id>)] [bars <A> to <B>] { stages, set lines, target, via }\n\
+         - a construct from a track renders over bars A to B into its own track (or the into track, or a new one); every operator has `on` 0..1, how far it is engaged\n\
          - set <stage>.<param> <value>#<resolution> at bar <N>   one point of a pad take (bars from 1)\n\
          - pad <construct> { x -> <stage>.<param> from <a> to <b> [exp]   y -> ...   touch -> ... }   the trackpad: x, y and touch run 0..1\n\
          - audio flows between stages; follow turns audio into pitch and level, species turns pitch and level into audio; a midi clip is pitch and level\n\
@@ -963,7 +978,7 @@ fn check_operators(
             check_value(&format!("{}.{} =", s.name, a.name), q, a.value, a.floor, a.line, diags);
         }
         for q in op.params {
-            if !given.contains(q.name) {
+            if !given.contains(q.name) && q.name != sangoma_dsp::catalogue::ON {
                 defaulted.push(format!("{}.{}", s.name, q.name));
             }
         }
@@ -1010,6 +1025,17 @@ fn check_operators(
                 format!("bar {} is before the song starts", set.bar),
                 "bars count from 1, as the ruler does",
                 set.line,
+            ));
+        }
+    }
+
+    if let Some((a, b)) = c.bars {
+        if !(a >= 1.0 && b >= a) {
+            diags.push(Diagnostic::error(
+                "rule:construct-bars",
+                format!("bars {a} to {b} is not a span of the song"),
+                "bars count from 1, and the last bar is not before the first",
+                c.line,
             ));
         }
     }
@@ -1271,7 +1297,7 @@ pad lead {
         let unrendered = res.diagnostics.iter().filter(|d| d.rule == "rule:operator-unrendered").count();
         assert_eq!(unrendered, 3);
         let chain = res.declarations.iter().find(|d| d.kind == "chain").unwrap();
-        assert!(chain.defaulted.contains(&"space.send".to_string()));
+        assert!(chain.defaulted.is_empty(), "{:?}", chain.defaulted);
         assert!(!chain.defaulted.contains(&"cut.cutoff".to_string()));
     }
 

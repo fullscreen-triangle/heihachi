@@ -12,9 +12,11 @@
 //! the pad did in JavaScript before this crate.
 
 pub mod catalogue;
+pub mod chain;
 pub mod m;
 pub mod ops;
 pub mod pad;
+pub mod take;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

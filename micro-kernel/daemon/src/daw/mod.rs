@@ -14,6 +14,7 @@
 //! Stems are referenced by path and never copied.
 
 pub mod arrange;
+pub mod construct;
 pub mod dsp;
 pub mod examples;
 pub mod import;

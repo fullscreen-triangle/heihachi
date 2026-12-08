@@ -11,17 +11,19 @@
  *
  * Rec records one pass of the loop: every move, touch and program change,
  * where in the loop it happened. The take then plays itself back. Print
- * runs the same DSP offline over the track's audio with the take as
- * automation, and the kernel writes the result into the track for that
- * span (a new file under derived/pad; the stem is never written). Undo puts
- * the track back as it was before the last print.
+ * sends the take to the kernel, which writes it as Sangoma code
+ * (sangoma/takes/<track>-<n>.sgn: one stage per program, one `set` line per
+ * change), renders that file with the same operators the pad runs, and
+ * writes the result into the track for that span (a new file under
+ * derived/pad; the stem is never written). Undo puts the track back as it
+ * was before the last print.
  */
 
 import { el, clear } from '../dom';
 import type { Track } from '../api';
 import type { Store } from '../store';
 import { button, type Tab } from '../workbench';
-import { PROGRAMS, addKaoss, kaossNode, readout, wavOf } from '../kaoss';
+import { PROGRAMS, addKaoss, kaossNode, readout } from '../kaoss';
 
 interface State {
   x: number;
@@ -40,7 +42,6 @@ interface Take {
   key: string;
 }
 
-const PUNCH = 0.005; // seconds of crossfade at each edge of a print
 
 export class PadTab implements Tab {
   readonly id = 'pad';
@@ -591,57 +592,25 @@ export class PadTab implements Tab {
     this.busy = true;
     this.drawButtons();
     try {
-      const ctx = await this.ensureContext();
-      await this.load(ctx);
-      const src = this.source!.buf;
-      const [a] = this.span();
-      const sr = src.sampleRate;
-      this.say('printing…');
-      const off = new OfflineAudioContext({ numberOfChannels: 2, length: src.length, sampleRate: sr });
-      await addKaoss(off);
-      const node = kaossNode(off, { bpm: s.tempo, songFrame0: a, loopLen: 0, startFrame: 0 });
-      for (const m of moves) {
-        const at = m.p / sr;
-        node.parameters.get('x')!.setValueAtTime(m.x, at);
-        node.parameters.get('y')!.setValueAtTime(m.y, at);
-        node.parameters.get('touch')!.setValueAtTime(m.touch, at);
-        node.parameters.get('program')!.setValueAtTime(m.program, at);
-      }
-      const b = off.createBufferSource();
-      b.buffer = src;
-      b.connect(node);
-      node.connect(off.destination);
-      b.start(0);
-      const out = await off.startRendering();
-      // punch in and out: crossfade from the audio it replaces at each edge
-      const f = Math.min(Math.round(PUNCH * sr), Math.floor(out.length / 4));
-      for (let c = 0; c < 2; c++) {
-        const w = out.getChannelData(c);
-        const d = src.getChannelData(Math.min(c, src.numberOfChannels - 1));
-        for (let i = 0; i < f; i++) {
-          const g = i / f;
-          w[i] = d[i] * (1 - g) + w[i] * g;
-          const j = out.length - 1 - i;
-          w[j] = d[j] * (1 - g) + w[j] * g;
-        }
-      }
-      let peak = 0;
-      for (let c = 0; c < 2; c++) for (const v of out.getChannelData(c)) peak = Math.max(peak, Math.abs(v));
-      const used = [...new Set(moves.filter((m) => m.touch).map((m) => PROGRAMS[m.program]?.name))].join(', ') || PROGRAMS[moves[0].program]?.name;
-      const res = await fetch(`/api/app/pad/print?track=${encodeURIComponent(t.id)}&start=${a}&note=${encodeURIComponent(used ?? '')}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${this.store.api.token}`, 'Content-Type': 'audio/wav' },
-        body: wavOf(out),
+      // the take becomes code (sangoma/takes/), and the print is the kernel's
+      // render of that file: what is kept is what the track holds
+      this.say('writing the take and printing it…');
+      const from = Math.max(1, Math.floor(Number(this.fromIn.value) || 1));
+      const to = Math.max(from, Math.floor(Number(this.toIn.value) || from));
+      const j = await this.store.api.post<{ print: { file: string; peak: number }; session: NonNullable<Store['session']>; file: string }>('/api/app/pad/take', {
+        track: t.id,
+        from_bar: from,
+        to_bar: to,
+        moves: moves.map((m) => ({ p: m.p, x: m.x, y: m.y, touch: m.touch, program: m.program })),
       });
-      const j = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(j?.error ?? res.statusText);
+      const used = [...new Set(moves.filter((m) => m.touch).map((m) => PROGRAMS[m.program]?.name))].join(', ') || PROGRAMS[moves[0].program]?.name;
+      const peak = j.print?.peak ?? 0;
       this.stop();
       this.clearTake();
       this.store.session = j.session;
       this.store.emit('session');
-      const [fa, fb] = [this.fromIn.value, this.toIn.value];
-      this.say(`printed ${used} into ${t.name}, bars ${fa}–${fb}${peak > 1 ? ` (peaks at ${(20 * Math.log10(peak)).toFixed(1)} dBFS: the track's fader and the master take it from here)` : ''}. Render (F5) to hear it in the song.`);
-      this.store.say(`pad: printed ${used} into ${t.name}, bars ${fa}–${fb} → ${String(j.print?.file ?? '').split(/[\\/]/).pop()}`);
+      this.say(`printed ${used} into ${t.name}, bars ${from}–${to}, from ${j.file}${peak > 1 ? ` (peaks at ${(20 * Math.log10(peak)).toFixed(1)} dBFS: the track's fader and the master take it from here)` : ''}. Render (F5) to hear it in the song.`);
+      this.store.say(`pad: the take is ${j.file}; printed into ${t.name}, bars ${from}–${to}`);
     } catch (e) {
       this.say(`print failed: ${(e as Error).message}`, true);
     } finally {

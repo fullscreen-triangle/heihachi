@@ -51,6 +51,11 @@ export class FileTab implements Tab {
         button('Run', () => void this.run(), { icon: 'run', cls: 'btn small', title: 'Run on the kernel: commit the program to the graph' }),
       );
     }
+    if (this.language === 'sangoma') {
+      this.toolbar.append(
+        button('Print', () => void this.print(), { icon: 'play', cls: 'btn small', title: 'Render the construct that reads a track (from track(…) bars A to B) and print it into its track; undo it on the Pad' }),
+      );
+    }
     this.toolbar.append(button('Save', () => void this.save(), { cls: 'btn small', title: 'Save (Ctrl+S)' }));
     this.el.append(this.toolbar, host);
 
@@ -181,6 +186,20 @@ export class FileTab implements Tab {
     } catch (e) {
       this.store.say(`${this.path} did not run: ${(e as Error).message}`, 'error');
       this.wb.showPanel('problems');
+    }
+  }
+
+  /** Render the file's construct and print it (saving first). */
+  private async print() {
+    if (this.source !== this.saved) await this.save();
+    try {
+      const r = await this.store.api.post<{ print: { track: string; span: [number, number] }; session: NonNullable<Store['session']>; construct: string }>('/api/app/sangoma/print', { path: this.path });
+      this.store.session = r.session;
+      this.store.emit('session');
+      const name = r.session.tracks.find((t) => t.id === r.print.track)?.name ?? r.print.track;
+      this.store.say(`printed ${r.construct} into ${name}. Render (F5) to hear it in the song; undo it on the Pad.`);
+    } catch (e) {
+      this.store.say(`${this.path} did not print: ${(e as Error).message}`, 'error');
     }
   }
 

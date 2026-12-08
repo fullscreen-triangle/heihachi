@@ -13,7 +13,8 @@
 //!   track's clips are cut around the span, the print is placed in the gap,
 //!   and everything the track plays is written to one new file under
 //!   `derived/pad/`. The stems themselves are never written.
-//! - `undo`: puts the track back as it was before the last print.
+//! - `undo`: puts the track back as it was before the last print (or, for a
+//!   print that made a new track, removes it).
 //!
 //! Every print appends the track's state before it to
 //! `derived/pad/history.jsonl`, which is what `undo` reads.
@@ -290,15 +291,7 @@ pub fn print(project: &Path, session: &mut Session, track: &str, start: u64, cha
         unix: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         before: Before { file: t.file.clone(), frames: t.frames, offset: t.offset, channels: t.channels, clips: t.clips.clone() },
     };
-    let mut line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
-    line.push('\n');
-    use std::io::Write;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(history_path(project))
-        .and_then(|mut f| f.write_all(line.as_bytes()))
-        .map_err(|e| e.to_string())?;
+    append_history(project, &entry)?;
 
     let frames = (data.len() / ch) as u64;
     let t = session.tracks.iter_mut().find(|t| t.id == track).expect("found above");
@@ -307,6 +300,77 @@ pub fn print(project: &Path, session: &mut Session, track: &str, start: u64, cha
     t.offset = 0;
     t.clips = clips;
     Ok(PrintReport { track: track.to_string(), file: entry.file, span: entry.span, clips: t.clips.len(), peak })
+}
+
+fn append_history(project: &Path, entry: &HistoryEntry) -> Result<(), String> {
+    let mut line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+    line.push('\n');
+    use std::io::Write;
+    std::fs::create_dir_all(pad_dir(project)).map_err(|e| e.to_string())?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(history_path(project))
+        .and_then(|mut f| f.write_all(line.as_bytes()))
+        .map_err(|e| e.to_string())
+}
+
+/// Print `audio` (interleaved, `channels` wide) as a new track named `name`
+/// from song frame `start`, on the bus of `beside` and after it in the
+/// session. Undo removes the track again.
+#[allow(clippy::too_many_arguments)]
+pub fn print_new(project: &Path, session: &mut Session, beside: &str, name: &str, start: u64, channels: usize, audio: &[f32], note: &str) -> Result<PrintReport, String> {
+    let rate = session.sample_rate;
+    let at = session.tracks.iter().position(|t| t.id == beside).ok_or(format!("no track {beside:?}"))?;
+    let src = session.tracks[at].clone();
+    if channels == 0 || audio.is_empty() {
+        return Err("the print is empty".into());
+    }
+    let len = (audio.len() / channels) as u64;
+    check_span(session, start, start + len)?;
+    let peak = audio.iter().fold(0f32, |m, s| m.max(s.abs()));
+    if !peak.is_finite() {
+        return Err("the print holds samples that are not numbers".into());
+    }
+    let base = super::session::slug(name);
+    let mut id = base.clone();
+    let mut k = 2;
+    while session.tracks.iter().any(|t| t.id == id) {
+        id = format!("{base}-{k}");
+        k += 1;
+    }
+    let dir = project.join("derived").join("sangoma");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{id}.wav"));
+    write_file(&path, channels, rate, audio)?;
+    let file = path.to_string_lossy().into_owned();
+    let entry = HistoryEntry {
+        track: id.clone(),
+        span: [start, start + len],
+        file: file.clone(),
+        note: note.to_string(),
+        unix: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        // no file before: the track did not exist
+        before: Before { file: String::new(), frames: 0, offset: 0, channels: 0, clips: Vec::new() },
+    };
+    append_history(project, &entry)?;
+    session.tracks.insert(
+        at + 1,
+        Track {
+            id: id.clone(),
+            name: name.to_string(),
+            file: file.clone(),
+            role: src.role.clone(),
+            colour: src.colour.clone(),
+            offset: start,
+            frames: len,
+            channels: channels as u16,
+            bus: src.bus.clone(),
+            clips: Vec::new(),
+            strip: Default::default(),
+        },
+    );
+    Ok(PrintReport { track: id, file, span: entry.span, clips: 1, peak })
 }
 
 /// The prints that can be undone, newest last.
@@ -320,15 +384,21 @@ pub fn history(project: &Path) -> Vec<HistoryEntry> {
 pub fn undo(project: &Path, session: &mut Session) -> Result<HistoryEntry, String> {
     let mut all = history(project);
     let last = all.pop().ok_or("nothing printed to undo")?;
-    let t = session.tracks.iter_mut().find(|t| t.id == last.track).ok_or(format!("no track {:?} any more", last.track))?;
+    let at = session.tracks.iter().position(|t| t.id == last.track).ok_or(format!("no track {:?} any more", last.track))?;
+    let t = &mut session.tracks[at];
     if t.file != last.file {
         return Err(format!("{} has changed since that print; not undoing it", t.name));
     }
-    t.file = last.before.file.clone();
-    t.frames = last.before.frames;
-    t.offset = last.before.offset;
-    t.channels = last.before.channels;
-    t.clips = last.before.clips.clone();
+    if last.before.file.is_empty() {
+        // the print made this track
+        session.tracks.remove(at);
+    } else {
+        t.file = last.before.file.clone();
+        t.frames = last.before.frames;
+        t.offset = last.before.offset;
+        t.channels = last.before.channels;
+        t.clips = last.before.clips.clone();
+    }
     let mut text = String::new();
     for e in &all {
         text.push_str(&serde_json::to_string(e).map_err(|e| e.to_string())?);

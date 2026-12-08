@@ -25,6 +25,18 @@ impl Signal {
     }
 }
 
+/// How a parameter moves between two values: what a pad sweep is even in,
+/// and what the renderer glides through when a take changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    /// Even steps of the value: amounts, mixes, feedback.
+    Linear,
+    /// Even ratios: frequencies, rates, times. Never reaches zero.
+    Log,
+    /// Jumps: a note value changes on the beat, it does not slide.
+    Step,
+}
+
 /// A named, numeric parameter.
 #[derive(Clone, Copy, Debug)]
 pub struct Param {
@@ -36,7 +48,13 @@ pub struct Param {
     /// The finest step the operator turns into a different sound. A value
     /// written with a finer `#floor` claims a distinction nothing makes.
     pub resolution: f64,
+    pub scale: Scale,
 }
+
+/// Every operator's last parameter: how far it is engaged, what the pad's
+/// touch drives. Inserts cross-fade from the dry signal; delay and reverb
+/// feed their input by it, so their tails ring on after it falls.
+pub const ON: &str = "on";
 
 /// The positional words an operator takes, e.g. a filter's mode.
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +84,9 @@ impl Operator {
     pub fn param(&self, name: &str) -> Option<&'static Param> {
         self.params.iter().find(|p| p.name == name)
     }
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.params.iter().position(|p| p.name == name)
+    }
 }
 
 const fn p(
@@ -75,9 +96,21 @@ const fn p(
     max: f64,
     default: f64,
     resolution: f64,
+    scale: Scale,
 ) -> Param {
-    Param { name, unit, min, max, default, resolution }
+    Param { name, unit, min, max, default, resolution, scale }
 }
+
+const fn lin(name: &'static str, unit: &'static str, min: f64, max: f64, default: f64, resolution: f64) -> Param {
+    p(name, unit, min, max, default, resolution, Scale::Linear)
+}
+const fn log(name: &'static str, unit: &'static str, min: f64, max: f64, default: f64, resolution: f64) -> Param {
+    p(name, unit, min, max, default, resolution, Scale::Log)
+}
+const fn step(name: &'static str, unit: &'static str, min: f64, max: f64, default: f64, resolution: f64) -> Param {
+    p(name, unit, min, max, default, resolution, Scale::Step)
+}
+const ENGAGE: Param = lin(ON, "", 0.0, 1.0, 1.0, 0.01);
 
 const A: Signal = Signal::Audio;
 const C: Signal = Signal::Control;
@@ -89,8 +122,9 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: Some(Words { what: "mode", allowed: &["low", "high", "band"], min: 1, max: 1 }),
         params: &[
-            p("cutoff", "Hz", 20.0, 20000.0, 1000.0, 1.0),
-            p("q", "", 0.5, 16.0, 0.707, 0.01),
+            log("cutoff", "Hz", 20.0, 20000.0, 1000.0, 1.0),
+            log("q", "", 0.5, 16.0, 0.707, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "state-variable filter, 12 dB/octave",
@@ -101,10 +135,10 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: None,
         params: &[
-            p("beats", "beats", 0.0625, 4.0, 0.75, 0.001),
-            p("feedback", "", 0.0, 0.95, 0.35, 0.01),
-            p("send", "", 0.0, 1.0, 1.0, 0.01),
-            p("mix", "", 0.0, 1.0, 0.3, 0.01),
+            step("beats", "beats", 0.0625, 4.0, 0.75, 0.001),
+            lin("feedback", "", 0.0, 0.95, 0.35, 0.01),
+            lin("mix", "", 0.0, 1.0, 1.0, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "ping-pong delay synced to the song's tempo, damped repeats",
@@ -115,9 +149,9 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: None,
         params: &[
-            p("size", "", 0.7, 0.98, 0.84, 0.001),
-            p("send", "", 0.0, 1.0, 1.0, 0.01),
-            p("mix", "", 0.0, 1.0, 0.3, 0.01),
+            lin("size", "", 0.7, 0.98, 0.84, 0.001),
+            lin("mix", "", 0.0, 1.0, 0.3, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "Schroeder-Moorer room: eight combs, four allpasses",
@@ -128,8 +162,9 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: None,
         params: &[
-            p("rate", "Hz", 0.05, 6.0, 0.5, 0.01),
-            p("depth", "", 0.0, 1.0, 0.5, 0.01),
+            log("rate", "Hz", 0.05, 6.0, 0.5, 0.01),
+            lin("depth", "", 0.0, 1.0, 0.5, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "swept short delay with feedback",
@@ -140,8 +175,9 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: None,
         params: &[
-            p("beats", "beats", 0.0625, 2.0, 0.25, 0.001),
-            p("gate", "", 0.15, 1.0, 1.0, 0.01),
+            step("beats", "beats", 0.0625, 2.0, 0.25, 0.001),
+            lin("gate", "", 0.15, 1.0, 1.0, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "catches a slice on the beat grid and repeats it",
@@ -152,8 +188,9 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: None,
         params: &[
-            p("beats", "beats", 0.0625, 1.0, 0.25, 0.001),
-            p("depth", "", 0.0, 1.0, 1.0, 0.01),
+            step("beats", "beats", 0.0625, 1.0, 0.25, 0.001),
+            lin("depth", "", 0.0, 1.0, 1.0, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "gates the sound on the beat grid",
@@ -164,8 +201,9 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: None,
         params: &[
-            p("hold", "frames", 1.0, 64.0, 1.0, 0.01),
-            p("bits", "bits", 2.0, 16.0, 16.0, 0.01),
+            log("hold", "frames", 1.0, 64.0, 1.0, 0.01),
+            lin("bits", "bits", 2.0, 16.0, 16.0, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "sample-rate and bit-depth reduction",
@@ -176,8 +214,9 @@ pub const OPERATORS: &[Operator] = &[
         writes: A,
         words: None,
         params: &[
-            p("frequency", "Hz", 30.0, 3000.0, 300.0, 0.1),
-            p("mix", "", 0.0, 1.0, 1.0, 0.01),
+            log("frequency", "Hz", 30.0, 3000.0, 300.0, 0.1),
+            lin("mix", "", 0.0, 1.0, 1.0, 0.01),
+            ENGAGE,
         ],
         renders: true,
         about: "ring modulation by a sine",
@@ -187,7 +226,7 @@ pub const OPERATORS: &[Operator] = &[
         reads: A,
         writes: A,
         words: None,
-        params: &[p("amount", "", 0.0, 1.0, 0.3, 0.01)],
+        params: &[lin("amount", "", 0.0, 1.0, 0.3, 0.01), ENGAGE],
         renders: false,
         about: "soft saturation",
     },
@@ -196,7 +235,7 @@ pub const OPERATORS: &[Operator] = &[
         reads: A,
         writes: A,
         words: None,
-        params: &[p("amount", "", 0.0, 2.0, 1.0, 0.01)],
+        params: &[lin("amount", "", 0.0, 2.0, 1.0, 0.01), ENGAGE],
         renders: false,
         about: "mid/side width: 0 mono, 1 unchanged, 2 twice the side",
     },
@@ -205,7 +244,7 @@ pub const OPERATORS: &[Operator] = &[
         reads: A,
         writes: A,
         words: None,
-        params: &[p("semitones", "st", -24.0, 24.0, 0.0, 0.01)],
+        params: &[lin("semitones", "st", -24.0, 24.0, 0.0, 0.01), ENGAGE],
         renders: false,
         about: "pitch shift without changing length",
     },
@@ -214,7 +253,7 @@ pub const OPERATORS: &[Operator] = &[
         reads: A,
         writes: A,
         words: Some(Words { what: "vowel", allowed: &["a", "e", "i", "o", "u"], min: 1, max: 1 }),
-        params: &[p("mix", "", 0.0, 1.0, 1.0, 0.01)],
+        params: &[lin("mix", "", 0.0, 1.0, 1.0, 0.01), ENGAGE],
         renders: false,
         about: "vowel filter bank",
     },
@@ -270,8 +309,12 @@ mod tests {
     #[test]
     fn every_default_sits_inside_its_range_and_every_resolution_is_positive() {
         for o in OPERATORS {
+            if !o.params.is_empty() {
+                assert_eq!(o.params.last().unwrap().name, ON, "{}", o.name);
+            }
             for q in o.params {
                 assert!(q.min < q.max, "{}.{}", o.name, q.name);
+                assert!(q.scale != Scale::Log || q.min > 0.0, "{}.{}", o.name, q.name);
                 assert!(q.min <= q.default && q.default <= q.max, "{}.{}", o.name, q.name);
                 assert!(q.resolution > 0.0, "{}.{}", o.name, q.name);
             }
