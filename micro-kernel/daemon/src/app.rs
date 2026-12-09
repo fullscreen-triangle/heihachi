@@ -34,6 +34,7 @@ use crate::graph::{Kind, Runtime, Value};
 use crate::integrations::ollama::{parse_term_map, PROMPT as DISTINCTIONS_PROMPT};
 use crate::server::{self, AppState, ServerMessage};
 use crate::studio::Studio;
+use crate::machtig::{self, SetProject};
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../web/dist"]
@@ -50,6 +51,10 @@ pub struct App {
     pub arranging: AtomicBool,
     /// A tags rebuild is scheduled (deposits are batched into one rebuild).
     pub tags_pending: AtomicBool,
+    /// The open set (machtig), if any.
+    pub set: RwLock<Option<SetProject>>,
+    /// A track is being read into the set, or the set is rendering.
+    pub set_busy: AtomicBool,
 }
 
 // ── launch ─────────────────────────────────────────────────────────────
@@ -307,6 +312,8 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
         last_progress: Mutex::new(None),
         arranging: AtomicBool::new(false),
         tags_pending: AtomicBool::new(false),
+        set: RwLock::new(None),
+        set_busy: AtomicBool::new(false),
     });
 
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await {
@@ -378,6 +385,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/app/pad/history", get(pad_history))
         .route("/api/app/touchpad", get(touchpad_stream))
         .route("/api/app/touchpad/info", get(touchpad_info))
+        .route("/api/app/sets", get(sets_list).post(sets_create))
+        .route("/api/app/set", get(set_get))
+        .route("/api/app/set/open", post(set_open))
+        .route("/api/app/set/source", axum::routing::put(set_source))
+        .route("/api/app/set/check", post(set_check))
+        .route("/api/app/set/tracks", post(set_add_track))
+        .route("/api/app/set/tracks/:id", axum::routing::put(set_edit_track))
+        .route("/api/app/set/tracks/:id/remove", post(set_remove_track))
+        .route("/api/app/set/peaks", get(set_peaks))
+        .route("/api/app/set/render", post(set_render))
+        .route("/api/app/set/bounce", get(set_bounce))
+        .route("/api/app/set/prompt", post(set_prompt))
         .route("/api/app/pad/take", post(pad_take).layer(axum::extract::DefaultBodyLimit::max(32 << 20)))
         .route("/api/app/sangoma/print", post(sangoma_print))
         .route("/api/app/browse", get(browse))
@@ -575,6 +594,7 @@ async fn browse(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
     };
     let mut dirs = Vec::new();
     let mut wavs = 0;
+    let mut audio = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
         let n = e.file_name().to_string_lossy().into_owned();
@@ -583,8 +603,13 @@ async fn browse(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
         }
         if p.is_dir() {
             dirs.push(n);
-        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("wav")) {
-            wavs += 1;
+        } else if let Some(x) = p.extension().and_then(|x| x.to_str()) {
+            if x.eq_ignore_ascii_case("wav") {
+                wavs += 1;
+            }
+            if ["wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff"].iter().any(|k| x.eq_ignore_ascii_case(k)) {
+                audio.push(n);
+            }
         }
     }
     dirs.sort_by_key(|d| d.to_lowercase());
@@ -593,6 +618,7 @@ async fn browse(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
         "parent": path.parent().map(|p| p.display().to_string()),
         "dirs": dirs,
         "wavs": wavs,
+        "audio": audio,
     }))
     .into_response()
 }
@@ -2602,4 +2628,492 @@ async fn sangoma_print(State(app): State<Arc<App>>, headers: HeaderMap, Json(bod
     }
     broadcast(&app, serde_json::json!({ "kind": "session" }));
     Json(serde_json::json!({ "print": report, "session": p.session, "construct": c.name })).into_response()
+}
+
+
+// ── sets (machtig) ─────────────────────────────────────────────────────
+
+fn sets_root(app: &App) -> PathBuf {
+    app.home.join("sets")
+}
+
+fn last_set_file(app: &App) -> PathBuf {
+    sets_root(app).join(".last")
+}
+
+/// The open set, opening the last one used if none is open.
+async fn ensure_set(app: &App) {
+    if app.set.read().await.is_some() {
+        return;
+    }
+    let Ok(name) = std::fs::read_to_string(last_set_file(app)) else { return };
+    let name = name.trim().to_string();
+    if machtig::list_sets(&sets_root(app)).contains(&name) {
+        if let Ok(p) = SetProject::open(&sets_root(app).join(&name)) {
+            *app.set.write().await = Some(p);
+        }
+    }
+}
+
+fn bounces_of(p: &SetProject) -> Vec<serde_json::Value> {
+    let mut out: Vec<serde_json::Value> = std::fs::read_dir(p.dir.join("bounces"))
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+                .filter_map(|t| serde_json::from_str(&t).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| b["file"].as_str().cmp(&a["file"].as_str()));
+    out
+}
+
+fn set_state(p: &SetProject) -> serde_json::Value {
+    let source = p.source();
+    let (check, timeline) = p.check(&source);
+    serde_json::json!({
+        "name": p.name,
+        "sample_rate": p.set.sample_rate,
+        "tracks": p.set.tracks,
+        "source": source,
+        "check": check,
+        "timeline": timeline,
+        "bounces": bounces_of(p),
+        "reference": crate::lang::mix::reference(),
+    })
+}
+
+async fn set_response(app: &App) -> Response {
+    ensure_set(app).await;
+    match app.set.read().await.as_ref() {
+        Some(p) => Json(set_state(p)).into_response(),
+        None => err(StatusCode::CONFLICT, "no set is open: create one"),
+    }
+}
+
+async fn sets_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    let open = app.set.read().await.as_ref().map(|p| p.name.clone());
+    Json(serde_json::json!({ "sets": machtig::list_sets(&sets_root(&app)), "open": open })).into_response()
+}
+
+async fn sets_create(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<OpenRequest>) -> Response {
+    guard!(app, headers);
+    let _ = std::fs::create_dir_all(sets_root(&app));
+    match SetProject::create(&sets_root(&app), body.name.trim()) {
+        Ok(p) => {
+            let _ = std::fs::write(last_set_file(&app), &p.name);
+            *app.set.write().await = Some(p);
+            broadcast(&app, serde_json::json!({ "kind": "set" }));
+            set_response(&app).await
+        }
+        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    }
+}
+
+async fn set_open(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<OpenRequest>) -> Response {
+    guard!(app, headers);
+    if !machtig::list_sets(&sets_root(&app)).contains(&body.name) {
+        return err(StatusCode::NOT_FOUND, format!("no set {:?}", body.name));
+    }
+    match SetProject::open(&sets_root(&app).join(&body.name)) {
+        Ok(p) => {
+            let _ = std::fs::write(last_set_file(&app), &p.name);
+            *app.set.write().await = Some(p);
+            broadcast(&app, serde_json::json!({ "kind": "set" }));
+            set_response(&app).await
+        }
+        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    }
+}
+
+async fn set_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    set_response(&app).await
+}
+
+#[derive(Deserialize)]
+struct SourceBody {
+    source: String,
+}
+
+async fn set_source(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SourceBody>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    {
+        let set = app.set.read().await;
+        let Some(p) = set.as_ref() else { return err(StatusCode::CONFLICT, "no set is open") };
+        if let Err(e) = std::fs::write(p.mix_path(), &body.source) {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    }
+    broadcast(&app, serde_json::json!({ "kind": "set" }));
+    set_response(&app).await
+}
+
+async fn set_check(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SourceBody>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    let set = app.set.read().await;
+    let Some(p) = set.as_ref() else { return err(StatusCode::CONFLICT, "no set is open") };
+    let (check, timeline) = p.check(&body.source);
+    Json(serde_json::json!({ "check": check, "timeline": timeline })).into_response()
+}
+
+/// Clears the busy flag when dropped.
+struct Busy<'a>(&'a AtomicBool);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn take_busy(app: &App) -> Option<Busy<'_>> {
+    app.set_busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| Busy(&app.set_busy))
+}
+
+#[derive(Deserialize)]
+struct AddTrack {
+    path: String,
+}
+
+async fn set_add_track(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<AddTrack>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    let path = PathBuf::from(body.path.trim());
+    if !path.is_file() {
+        return err(StatusCode::NOT_FOUND, format!("there is no file {}", path.display()));
+    }
+    let taken: Vec<String> = match app.set.read().await.as_ref() {
+        Some(p) => p.set.tracks.iter().map(|t| t.id.clone()).collect(),
+        None => return err(StatusCode::CONFLICT, "no set is open"),
+    };
+    let Some(_busy) = take_busy(&app) else { return err(StatusCode::CONFLICT, "the set is busy reading a track or rendering; try again when it is done") };
+    broadcast(&app, serde_json::json!({ "kind": "set-progress", "message": format!("reading {}", path.display()) }));
+    let read = tokio::task::spawn_blocking(move || machtig::read_track(&path, &taken)).await;
+    let (t, d) = match read {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    {
+        let mut set = app.set.write().await;
+        let Some(p) = set.as_mut() else { return err(StatusCode::CONFLICT, "the set was closed") };
+        if let Err(e) = p.add(t, d) {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, e);
+        }
+    }
+    broadcast(&app, serde_json::json!({ "kind": "set" }));
+    set_response(&app).await
+}
+
+#[derive(Deserialize)]
+struct EditTrack {
+    tempo: Option<f64>,
+    first_beat: Option<f64>,
+    markers: Option<Vec<machtig::analysis::Marker>>,
+}
+
+async fn set_edit_track(State(app): State<Arc<App>>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>, Json(body): Json<EditTrack>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    {
+        let mut set = app.set.write().await;
+        let Some(p) = set.as_mut() else { return err(StatusCode::CONFLICT, "no set is open") };
+        let Some(t) = p.set.tracks.iter_mut().find(|t| t.id == id) else { return err(StatusCode::NOT_FOUND, format!("the set has no track {id:?}")) };
+        let Some(a) = t.analysis.as_mut() else { return err(StatusCode::CONFLICT, "the track has no analysis to edit") };
+        if let Some(v) = body.tempo {
+            if !(40.0..=300.0).contains(&v) {
+                return err(StatusCode::UNPROCESSABLE_ENTITY, "a tempo is 40 to 300 BPM");
+            }
+            a.tempo = v;
+        }
+        if let Some(v) = body.first_beat {
+            a.first_beat = v;
+        }
+        if let Some(mut ms) = body.markers {
+            ms.sort_by_key(|m| m.start_bar);
+            let ids: std::collections::HashSet<&str> = ms.iter().map(|m| m.id.as_str()).collect();
+            if ids.len() != ms.len() {
+                return err(StatusCode::UNPROCESSABLE_ENTITY, "two markers have one name");
+            }
+            if let Some(m) = ms.iter().find(|m| m.id.is_empty() || !m.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || !m.id.starts_with(|c: char| c.is_ascii_alphabetic())) {
+                return err(StatusCode::UNPROCESSABLE_ENTITY, format!("{:?}: a marker's name is a letter, then letters, digits or _", m.id));
+            }
+            // each marker runs to the next one's start
+            let last = a.bar_count() + 1;
+            for i in 0..ms.len() {
+                ms[i].end_bar = ms.get(i + 1).map_or(last, |n| n.start_bar).max(ms[i].start_bar + 1);
+                if ms[i].group.is_empty() {
+                    ms[i].group = ms[i].id.clone();
+                }
+            }
+            a.markers = ms;
+        }
+        a.edited = true;
+        if let Err(e) = p.save() {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+    }
+    broadcast(&app, serde_json::json!({ "kind": "set" }));
+    set_response(&app).await
+}
+
+async fn set_remove_track(State(app): State<Arc<App>>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    {
+        let mut set = app.set.write().await;
+        let Some(p) = set.as_mut() else { return err(StatusCode::CONFLICT, "no set is open") };
+        let before = p.set.tracks.len();
+        p.set.tracks.retain(|t| t.id != id);
+        if p.set.tracks.len() == before {
+            return err(StatusCode::NOT_FOUND, format!("the set has no track {id:?}"));
+        }
+        if let Err(e) = p.save() {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+    }
+    broadcast(&app, serde_json::json!({ "kind": "set" }));
+    set_response(&app).await
+}
+
+#[derive(Deserialize)]
+struct SetPeaksQuery {
+    track: String,
+    #[serde(default = "default_peaks")]
+    n: usize,
+}
+
+fn default_peaks() -> usize {
+    1200
+}
+
+/// A track's waveform overview: `n` (min, max) pairs of its mono mix.
+async fn set_peaks(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<SetPeaksQuery>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    let decoded = {
+        let set = app.set.read().await;
+        let Some(p) = set.as_ref() else { return err(StatusCode::CONFLICT, "no set is open") };
+        let Some(t) = p.set.tracks.iter().find(|t| t.id == q.track) else { return err(StatusCode::NOT_FOUND, "no such track") };
+        let t = t.clone();
+        tokio::task::block_in_place(|| p.decoded(&t))
+    };
+    let d = match decoded {
+        Ok(d) => d,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    let n = q.n.clamp(16, 8000);
+    let frames = d.0.len() / 2;
+    let mut out = Vec::with_capacity(n * 2);
+    for k in 0..n {
+        let (a, b) = (k * frames / n, ((k + 1) * frames / n).max(k * frames / n + 1).min(frames));
+        let (mut lo, mut hi) = (0f32, 0f32);
+        for i in a..b {
+            let v = 0.5 * (d.0[i * 2] + d.0[i * 2 + 1]);
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        out.push((lo * 1000.0).round() / 1000.0);
+        out.push((hi * 1000.0).round() / 1000.0);
+    }
+    Json(serde_json::json!({ "track": q.track, "seconds": frames as f64 / d.1 as f64, "peaks": out })).into_response()
+}
+
+#[derive(Deserialize)]
+struct SetRenderBody {
+    /// Set bars (from 1); both or neither.
+    from_bar: Option<f64>,
+    to_bar: Option<f64>,
+}
+
+async fn set_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SetRenderBody>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    let Some(_busy) = take_busy(&app) else { return err(StatusCode::CONFLICT, "the set is busy reading a track or rendering; try again when it is done") };
+    let app2 = Arc::clone(&app);
+    let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, (StatusCode, String)> {
+        let set = app2.set.blocking_read();
+        let p = set.as_ref().ok_or((StatusCode::CONFLICT, "no set is open".to_string()))?;
+        let source = p.source();
+        let (check, timeline) = p.check(&source);
+        let Some(tl) = timeline else {
+            let first = check.diagnostics.iter().find(|d| d.severity == crate::lang::Severity::Error).map(|d| format!("line {}: {}", d.line, d.message)).unwrap_or_default();
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("the set does not check, so it cannot be rendered: {first}")));
+        };
+        if tl.decks.is_empty() {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, "the set has no deck playing anything yet".into()));
+        }
+        let mut decoded = Vec::new();
+        for t in &p.set.tracks {
+            if tl.decks.iter().any(|d| d.track_id == t.id) {
+                decoded.push(Some(p.decoded(t).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?));
+            } else {
+                decoded.push(None);
+            }
+        }
+        let empty: Vec<f32> = Vec::new();
+        let sources: Vec<machtig::mixer::Source> = decoded
+            .iter()
+            .map(|d| match d {
+                Some(d) => machtig::mixer::Source { audio: &d.0, rate: d.1 },
+                None => machtig::mixer::Source { audio: &empty, rate: p.set.sample_rate },
+            })
+            .collect();
+        let (from, to) = match (body.from_bar, body.to_bar) {
+            (Some(a), Some(b)) if b > a && a >= 1.0 => ((a - 1.0) * tl.bar_frames, (b - 1.0) * tl.bar_frames),
+            (None, None) => (0.0, f64::INFINITY),
+            _ => return Err((StatusCode::UNPROCESSABLE_ENTITY, "give from_bar and to_bar (to after from, from at least 1), or neither for the whole set".into())),
+        };
+        let n = std::fs::read_dir(p.dir.join("bounces")).map(|d| d.flatten().filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("wav")).count()).unwrap_or(0);
+        let name = format!("r{:04}", n + 1);
+        let path = p.dir.join("bounces").join(format!("{name}.wav"));
+        let spec = hound::WavSpec { channels: 2, sample_rate: tl.sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let mut w = hound::WavWriter::create(&path, spec).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let started = std::time::Instant::now();
+        let mut failed = None;
+        let stats = machtig::mixer::render(&tl, &sources, from, to, &mut |chunk| {
+            if failed.is_none() {
+                for v in chunk {
+                    if let Err(e) = w.write_sample(*v) {
+                        failed = Some(e.to_string());
+                        break;
+                    }
+                }
+            }
+        });
+        if let Some(e) = failed {
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, e));
+        }
+        w.finalize().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let info = serde_json::json!({
+            "file": format!("{name}.wav"),
+            "from_bar": tl.bar_of(from.min(tl.length)),
+            "to_bar": tl.bar_of(from + stats.frames as f64),
+            "seconds": stats.frames as f64 / tl.sample_rate as f64,
+            "peak_db": 20.0 * (stats.peak.max(1e-9) as f64).log10(),
+            "render_seconds": started.elapsed().as_secs_f64(),
+            "tempo": tl.tempo,
+        });
+        let _ = std::fs::write(p.dir.join("bounces").join(format!("{name}.json")), serde_json::to_vec_pretty(&info).unwrap_or_default());
+        Ok(info)
+    })
+    .await;
+    match result {
+        Ok(Ok(info)) => {
+            broadcast(&app, serde_json::json!({ "kind": "set" }));
+            Json(info).into_response()
+        }
+        Ok(Err((code, e))) => err(code, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct BounceQuery {
+    file: String,
+    t: Option<String>,
+}
+
+async fn set_bounce(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<BounceQuery>) -> Response {
+    if !ok(&app, &headers, q.t.as_deref()) {
+        return denied();
+    }
+    ensure_set(&app).await;
+    let ok_name = q.file.len() == 9 && q.file.starts_with('r') && q.file.ends_with(".wav") && q.file[1..5].chars().all(|c| c.is_ascii_digit());
+    if !ok_name {
+        return err(StatusCode::BAD_REQUEST, "not a bounce of this set");
+    }
+    let path = match app.set.read().await.as_ref() {
+        Some(p) => p.dir.join("bounces").join(&q.file),
+        None => return err(StatusCode::CONFLICT, "no set is open"),
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "audio/wav")], bytes).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SetPrompt {
+    request: String,
+    /// What the person points at: `a.drop2`, `bar 33`, ...
+    #[serde(default)]
+    at: Option<String>,
+}
+
+/// Strip a code fence a model may wrap its answer in.
+fn unfence(text: &str) -> String {
+    let t = text.trim();
+    if let Some(rest) = t.strip_prefix("```") {
+        let rest = rest.split_once('\n').map_or("", |(_, r)| r);
+        return rest.trim_end().trim_end_matches("```").trim().to_string();
+    }
+    t.to_string()
+}
+
+/// Prompt at a marker: the assistant answers with `.mix` lines to add; the
+/// checker judges the set with them added. Nothing is written: the person
+/// accepts the lines (the page appends them) or discards them.
+async fn set_prompt(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SetPrompt>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    let (source, context) = {
+        let set = app.set.read().await;
+        let Some(p) = set.as_ref() else { return err(StatusCode::CONFLICT, "no set is open") };
+        let source = p.source();
+        let mut context = String::new();
+        for t in &p.set.tracks {
+            let Some(a) = &t.analysis else { continue };
+            let marks: Vec<String> = a.markers.iter().map(|m| format!("{} {}-{}", m.id, m.start_bar, m.end_bar - 1)).collect();
+            context.push_str(&format!("\"{}\": {:.2} BPM, {} ({}), {} bars; markers (track bars): {}\n", t.file_name(), a.tempo, a.key.name, a.key.camelot, a.bar_count(), marks.join(", ")));
+        }
+        (source, context)
+    };
+    let Some(provider) = app.assist.any() else { return err(StatusCode::CONFLICT, "no assistant key is set: add one in Settings") };
+    let model = match app.assist.default_model(provider).await {
+        Ok(m) => m,
+        Err(e) => return err(StatusCode::BAD_GATEWAY, e),
+    };
+    let at = body.at.as_deref().map(|a| format!("The person points at {a}.\n")).unwrap_or_default();
+    let ask = format!(
+        "{}\n\nThe set's tracks:\n{context}\nThe set as it stands:\n----\n{source}\n----\n{at}Request: {}\n\n\
+         Answer with mix text only: the lines to add at the end of the set (deck lines and at-blocks). No prose and no code fences.",
+        crate::lang::mix::reference(),
+        body.request.trim()
+    );
+    let mut messages = vec![Message { role: "user".into(), content: ask }];
+    let mut last = None;
+    for attempt in 0..2 {
+        let reply = match app.assist.complete(provider, &model, &messages).await {
+            Ok(r) => r,
+            Err(e) => return err(StatusCode::BAD_GATEWAY, e),
+        };
+        let text = unfence(&reply);
+        let combined = format!("{}\n{}\n", source.trim_end(), text);
+        let (check, timeline) = {
+            let set = app.set.read().await;
+            let Some(p) = set.as_ref() else { return err(StatusCode::CONFLICT, "the set was closed") };
+            p.check(&combined)
+        };
+        let accepted = check.accepted;
+        last = Some(serde_json::json!({ "text": text, "check": check, "timeline": timeline, "model": model, "attempts": attempt + 1 }));
+        if accepted {
+            break;
+        }
+        // once more, with the refusals
+        let refusals: Vec<String> = check
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::lang::Severity::Error)
+            .map(|d| format!("line {}: {} -- {}", d.line.saturating_sub(source.trim_end().lines().count()), d.message, d.remedy))
+            .collect();
+        messages.push(Message { role: "assistant".into(), content: reply });
+        messages.push(Message { role: "user".into(), content: format!("The checker refused these lines:\n{}\nAnswer again with corrected mix text only.", refusals.join("\n")) });
+    }
+    Json(last.unwrap_or_default()).into_response()
 }

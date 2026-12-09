@@ -113,6 +113,14 @@ enum Command {
         #[arg(long)]
         watch: Option<u64>,
     },
+    /// Analyse whole tracks as a set reads them: tempo and beat grid, key,
+    /// markers.
+    Analyse {
+        files: Vec<PathBuf>,
+        /// Print the analysis as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Suggest the hits (kick, snare, hat) in an audio file.
     Hits {
         file: PathBuf,
@@ -179,6 +187,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Arrange { project, dry_run } => arrange(project, dry_run),
         Command::Tags { project, resolve } => tags(project, resolve),
         Command::Touchpad { watch } => touchpad(watch).await,
+        Command::Analyse { files, json } => analyse(&files, json),
         Command::Plan { project, file, out, check } => plan(project, file, out, check),
         Command::Hits { file, from, to } => {
             use heihachi_daemon::daw::examples;
@@ -232,6 +241,35 @@ fn plan(dir: PathBuf, file: PathBuf, out: Option<PathBuf>, check_only: bool) -> 
             v("loudness.true_peak"),
             v("spectrum.centroid")
         );
+    }
+    Ok(())
+}
+
+fn analyse(files: &[PathBuf], json: bool) -> anyhow::Result<()> {
+    use heihachi_daemon::daw::examples;
+    use heihachi_daemon::machtig::analysis;
+    for file in files {
+        let t0 = std::time::Instant::now();
+        let (audio, rate, _) = examples::decode(file).map_err(anyhow::Error::msg)?;
+        let decoded = t0.elapsed().as_secs_f64();
+        let a = analysis::analyse(&audio, rate);
+        let took = t0.elapsed().as_secs_f64() - decoded;
+        if json {
+            println!("{}", serde_json::to_string(&a)?);
+            continue;
+        }
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        println!("{name}");
+        println!(
+            "  {:.3} BPM (grid {:.2}), bar 1 at {:.3} s, {} bars, {} ({}, confidence {:.3}); {:.1} s decode, {:.1} s analysis",
+            a.tempo, a.grid_strength, a.first_beat, a.bar_count(), a.key.name, a.key.camelot, a.key.confidence, decoded, took
+        );
+        for m in &a.markers {
+            let at = a.bar_time(m.start_bar as f64);
+            let sign = if at < 0.0 { "-" } else { " " };
+            let at = at.abs();
+            println!("  {:<8} bars {:>3}-{:<3} {sign}{}:{:05.2}", m.id, m.start_bar, m.end_bar - 1, (at / 60.0) as u32, at % 60.0);
+        }
     }
     Ok(())
 }

@@ -12,6 +12,7 @@ pub mod daw;
 pub mod graph;
 pub mod integrations;
 pub mod lang;
+pub mod machtig;
 pub mod persist;
 pub mod server;
 pub mod studio;

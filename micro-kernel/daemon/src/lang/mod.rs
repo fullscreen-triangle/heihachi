@@ -7,6 +7,7 @@
 
 pub mod lexer;
 pub mod mishima;
+pub mod mix;
 pub mod sangoma;
 
 use serde::{Deserialize, Serialize};

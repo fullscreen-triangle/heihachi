@@ -23,6 +23,7 @@ import { explorer, importDialog } from './views/explorer';
 import { FileTab } from './views/fileTab';
 import { MixerTab } from './views/mixer';
 import { PadTab } from './views/pad';
+import { SetTab } from './views/set';
 import { graphView, marginsPanel, outputPanel, problemsPanel, rendersView } from './views/panels';
 import { tagsView } from './views/tags';
 import { ExamplesTab } from './views/examples';
@@ -250,6 +251,10 @@ async function main() {
     openMixer();
   });
   wb.addAction('pad', 'Effect pad: play effects on a track with the touchpad, then print them into it', 'pad', openPad);
+  wb.addAction('set', 'Set: whole tracks on decks, written as a .mix program (machtig)', 'set', () => {
+    wb.toggleDaw(true);
+    wb.daw.open(wb.daw.find('set') ?? new SetTab(store));
+  });
   wb.addAction('examples', 'Examples: reference audio to mark up and match', 'reference', openExamples);
   wb.addAction('charts', 'Charts (spectacular)', 'charts', () => {
     wb.toggleDaw(true);
@@ -584,6 +589,14 @@ async function main() {
         break;
       case 'file':
         void store.loadTree();
+        break;
+      case 'set':
+        store.setActivity = null;
+        store.emit('set');
+        break;
+      case 'set-progress':
+        store.setActivity = String(ev.message ?? '');
+        store.emit('set');
         break;
       case 'distinctions':
         store.say(`${ev.model} draws on ${ev.revision}: ${(ev.distinctions as string[]).join(', ')}`);

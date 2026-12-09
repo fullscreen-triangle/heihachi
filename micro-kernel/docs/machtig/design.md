@@ -114,17 +114,24 @@ deck b = "Next Track.wav"
 -- what the AI writes for: "bring B in over the end of A's first drop, bass swap at the break"
 at a.drop1b.end - 16 bars {
   b: start at b.intro, sync a
-  b.low: -inf to 0 dB over 16 bars, swap with a.low at a.break
-  a.high: 0 to -6 dB over 8 bars
+  b.low: -inf, swap with a.low at a.break1   -- b's bass killed; the two swap at the break
+  a.high: 0 to -6 over 8 bars
 }
 
 -- the pad on deck a, at a marker: hold the section, then Sangoma, then the effect
 at a.drop2 {
   a: hold a.drop2 for 4 bars                 -- 1. stay inside the marked section
   a: sangoma "pads/stab.sgn"                 -- 2. the synthesizer
-  a: pad repeat x 0.6 y 0.3 while touched    -- 3. the effect
+  a: pad repeat x 0.6 y 0.3 for 4 bars       -- 3. the effect
+}
+at a.drop2 + 4 bars {
+  a: release                                 -- play on from where the loop is
 }
 ```
+
+(As first sketched, the bass line was a ramp *and* a swap; a swap exchanges the two
+values as they stand just before it, so after a ramp to 0 dB both are 0 dB and the
+swap does nothing. The classic move is the kill-and-swap above.)
 
 - **Prompt at a marker**: you point at a marker (or a span between two), type what you
   want; the AI gets the set, the markers around it and the language reference, and
@@ -230,6 +237,60 @@ contribute changes to the live set from where they are.
    still takes three- and four-finger gestures for itself.
 5. machtig: set project, track analysis (beats, key, markers), the `.mix` language and
    checker, the deck mixer render, the arrange view for a set, prompt → `.mix`.
+   **Done 2026-12-09** (single machine; step 6 makes it shared).
+   - *Set project* (`daemon/src/machtig/mod.rs`): `<home>/sets/<name>/` holds
+     `set.json` (tracks by path, SHA-256, frames, rate, analysis), `set.mix` and
+     `bounces/rNNNN.wav` with a `.json` beside each. Tracks are decoded once per open
+     set and kept in memory; the set runs at 44.1 kHz. `.sgn` files a deck plays must
+     lie inside the set's folder.
+   - *Analysis* (`analysis.rs`, `heihachi analyse FILE… [--json]`): a log spectral-flux
+     onset envelope; coarse tempo by autocorrelation over four beat multiples, folded
+     into 100–200 BPM; fine tempo and beat phase from the envelope's Fourier
+     components at the beat, its eighths and sixteenths (a ±1 % scan at 0.01 BPM, then
+     golden section). Bar 1 is the downbeat where linear bar-to-bar change is largest
+     inside the sounding span. Markers are peaks of novelty (4- and 8-bar windows)
+     inside the sounding span, snapped to a 4-bar phrase grid, at least 8 bars apart,
+     labelled intro/build/drop/break/outro by level and bass share and named as DJs
+     do (`drop1`, its parts `drop1a`, `drop1b`; a group name means the whole span).
+     Key by Krumhansl–Kessler chroma correlation, with its Camelot code. On real
+     tracks: Sprech Funk 173.998 BPM (truth 174), Konflict 174.000, PHACE 171.999,
+     Noisia 148.002, Benga 140.006; 2.6–3.7 s per track. Sprech Funk's sections land
+     on the bars its levels change (drop 50, break 98, drop 114, outro 178). Markers,
+     tempo and bar 1 can be corrected by hand; the track is then marked edited.
+   - *The `.mix` language* (`daemon/src/lang/mix.rs`, reference given to the
+     assistant verbatim): `set`, `tempo`, `deck x = "file"`, `at TIME { … }` with TIME
+     `bar N` or `deck.marker[.end]` ± bars/beats, resolved against the decks as the
+     blocks above have them playing. Statements: `start at m[, sync [deck]]` (at most
+     ±8 % pitch), `stop`, `hold m for N bars` (N at most the section), `release`
+     (seamless, from where the loop is), `sangoma "f.sgn" | off`,
+     `pad PROGRAM x X y Y [for N bars] | off`, and
+     `d.control: V [to W over N bars] [, swap with e.control at TIME]` for gain, low,
+     mid, high (dB; `-inf` kills; at most +6) and filter (−1..1). 28 rules (3 of them
+     warnings), each with a
+     remedy (a swap after the other deck ended, a hold longer than its section, a
+     marker the deck never reaches, a sync beyond 8 %…).
+   - *Mixer* (`mixer.rs`): streams in 32768-frame chunks; 4-point Hermite reading
+     (pitch and rate conversion in one); 3 ms fades at jumps and at the loop seam;
+     a zero-phase 3-band isolator (Butterworth forward–backward at 250 Hz / 2.5 kHz,
+     exactly transparent at 0 dB); a one-knob SVF filter; the pad's operators and
+     Sangoma chains from `sangoma-dsp`; 5 ms control smoothing; a −1 dBFS limiter.
+     A loop render takes 4 s of pre-roll so tails and effects are already running.
+   - *Studio*: a Set tab (activity bar) with the track library (waveform, markers,
+     tempo, key; Markers… to correct), the arrangement drawn from the checker's
+     timeline (deck lanes, the track's markers where each deck plays them, holds,
+     control curves, effects; click a marker or a bar to point at it), `set.mix` in
+     Monaco checked as you type, Render set / Render bars A–B and play, and the
+     prompt at the pointed marker: the assistant writes mix lines, the checker judges
+     the set with them added (one retry with the refusals), Accept appends them.
+   - Measured end to end (two real tracks, 174 and 172 BPM; the program above with
+     a hold, a pad effect, a bass swap and a fade): the set checks; b is pitched by
+     174/172 exactly; an 8-bar loop renders in 1.8 s and is the right length to the
+     frame; the whole 6.5-minute set renders in 49 s (8× real time), peak −1.00 dBFS;
+     the fade leaves −108 dB. Adding a track takes 10–15 s in the studio (decode,
+     SHA-256, analysis), against 3–4 s for `heihachi analyse` on its own.
+   - Not yet: runtime-graph channels (the mixer reads the checker's timeline
+     directly; the record is the saved program); a section's targets measured after
+     a render; tempo changes inside a set (`tempo` is one value).
 6. Distributed sets: the peer endpoint and invites, the master's record, set clock,
    proposals and refusals, track transfer by hash.
 7. MIDI out.

@@ -75,6 +75,7 @@ const P: Record<string, string> = {
   tag: 'M2 2.5h5.5l6 6-5 5-6-6z M5 5h.01',
   key: 'M5.5 7.5a3 3 0 1 0 0 .01 M8.3 8.6l6 0 M12.3 8.6v2.2 M14.3 8.6v1.6',
   power: 'M8 1.5v6 M4.6 3.8a5 5 0 1 0 6.8 0',
+  set: 'M4.5 8a3 3 0 1 0 0 .01 M11.5 8a3 3 0 1 0 0 .01 M4.5 8h.01 M11.5 8h.01 M1.5 3.5h13 M1.5 12.5h13',
 };
 
 export function icon(name: string, size = 16): SVGSVGElement {

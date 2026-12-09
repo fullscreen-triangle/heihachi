@@ -22,7 +22,8 @@ export type Topic =
   | 'arrangement'
   | 'tags'
   | 'pointer'
-  | 'examples';
+  | 'examples'
+  | 'set';
 
 export interface LogLine {
   at: Date;
@@ -55,6 +56,8 @@ export class Store {
   /** Playback position in seconds, published by the transport. */
   playhead = 0;
   playing = false;
+  /** What the open set is doing (reading a track, ...), from the kernel. */
+  setActivity: string | null = null;
 
   private subs = new Map<Topic, Set<() => void>>();
   /** The session each render heard, fetched once per revision. */

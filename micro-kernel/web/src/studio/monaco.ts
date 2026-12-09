@@ -1,6 +1,6 @@
 /**
  * Monaco, the editor VS Code is built on, taught the studio's languages:
- * sangoma (.sgn), mishima (.mma) and plans (.plan).
+ * sangoma (.sgn), mishima (.mma), plans (.plan) and sets (.mix).
  *
  * Highlighting and completion are defined here; checking is not. Every edit
  * is sent to the kernel's own checker (`/api/check`), and its diagnostics
@@ -29,6 +29,10 @@ const MISHIMA = [
   'floor', 'module', 'probe', 'commit', 'seek', 'not', 'toward', 'via', 'until', 'closure',
   'converge', 'otherwise', 'decline', 'yield', 'ladder', 'rung', 'at', 'observe', 'assert',
   'emit', 'let', 'as', 'when', 'region',
+];
+const MIX = [
+  'set', 'tempo', 'deck', 'at', 'bar', 'bars', 'beat', 'beats', 'start', 'stop', 'sync', 'hold', 'for',
+  'release', 'sangoma', 'pad', 'off', 'to', 'over', 'swap', 'with', 'inf', 'dB',
 ];
 const TARGETS: [string, string][] = [
   ['integrated', 'loudness.integrated — LUFS, BS.1770 gated; floor ~0.0001'],
@@ -131,7 +135,7 @@ function monarch(keywords: string[]): monaco.languages.IMonarchLanguage {
         [/"[^"]*"/, 'string'],
         [/-?\d+(\.\d+)?([eE][+-]?\d+)?#\d+(\.\d+)?([eE][+-]?\d+)?/, 'number.floor'],
         [/-?\d+(\.\d+)?([eE][+-]?\d+)?/, 'number'],
-        [/>>|:=|<=|>=|==|!=|[<>]/, 'operator'],
+        [/>>|:=|<=|>=|==|!=|[<>+=]/, 'operator'],
         [/[{}()[\]]/, '@brackets'],
         [
           /[A-Za-z_][\w]*/,
@@ -151,6 +155,7 @@ export function setupLanguages(): void {
   for (const [id, ext, kw] of [
     ['sangoma', '.sgn', SANGOMA],
     ['mishima', '.mma', MISHIMA],
+    ['mix', '.mix', MIX],
   ] as const) {
     monaco.languages.register({ id, extensions: [ext], aliases: [id] });
     monaco.languages.setMonarchTokensProvider(id, monarch([...kw]));
@@ -176,7 +181,17 @@ export function setupLanguages(): void {
           insertText: k,
           range,
         }));
-        if (id === 'sangoma') {
+        if (id === 'mix') {
+          items.push({
+            label: 'at',
+            kind: monaco.languages.CompletionItemKind.Snippet,
+            detail: 'a block at a set time',
+            insertText: 'at ${1:a.drop1} {\n  ${2:a}: ${3:hold a.drop1 for 4 bars}\n}\n',
+            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+            range,
+          });
+          for (const c of ['gain', 'low', 'mid', 'high', 'filter']) items.push({ label: c, kind: monaco.languages.CompletionItemKind.Field, detail: 'deck control', insertText: c, range });
+        } else if (id === 'sangoma') {
           for (const [t, doc] of TARGETS) {
             items.push({
               label: t,
@@ -237,6 +252,7 @@ export function setupLanguages(): void {
 export function languageOf(path: string): string {
   if (path.endsWith('.sgn')) return 'sangoma';
   if (path.endsWith('.mma')) return 'mishima';
+  if (path.endsWith('.mix')) return 'mix';
   if (path.endsWith('.plan')) return 'plan';
   if (path.endsWith('.json')) return 'json';
   if (path.endsWith('.md')) return 'markdown';

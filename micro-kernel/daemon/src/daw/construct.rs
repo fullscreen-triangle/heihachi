@@ -53,33 +53,14 @@ pub fn render(session: &Session, c: &Construct) -> Result<(Vec<f32>, u64), Strin
     pad::check_span(session, a, b)?;
     let t = session.tracks.iter().find(|t| &t.id == id).ok_or(format!("`{}` reads track {id:?}, which this session does not have", c.name))?;
 
-    // the stages that are operators, and where each sits in the chain
-    let mut specs = Vec::new();
-    let mut index = Vec::new();
-    for s in &c.stages {
-        let Some(call) = &s.op else { continue };
-        let op = operator(&call.name).ok_or(format!("there is no operator `{}`", call.name))?;
-        let mut spec = StageSpec::new(op);
-        spec.mode = mode_of(call.words.first());
-        for arg in &call.args {
-            let k = op.index(&arg.name).ok_or(format!("{} has no parameter `{}`", op.name, arg.name))?;
-            spec.values[k] = arg.value;
-        }
-        index.push((s.name.as_str(), op));
-        specs.push(spec);
-    }
-    if specs.is_empty() {
-        return Err(format!("`{}` has no operator to render: write stage x := op(...)", c.name));
-    }
+    let (specs, lines) = stages_of(c)?;
 
     // the set lines, in song order; one before the span holds from its start
     let bf = session.bar_frames();
     let mut sets: Vec<(i64, Event)> = Vec::new();
-    for s in &c.sets {
-        let Some(si) = index.iter().position(|(n, _)| *n == s.stage) else { continue };
-        let Some(param) = index[si].1.index(&s.param) else { continue };
-        let at = ((s.bar - 1.0) * bf).round() as i64 - a as i64;
-        sets.push((at, Event { frame: 0, stage: si, param, value: s.value }));
+    for (bar, e) in lines {
+        let at = ((bar - 1.0) * bf).round() as i64 - a as i64;
+        sets.push((at, e));
     }
     sets.sort_by_key(|(at, _)| *at);
     let len = (b - a) as i64;
@@ -100,6 +81,35 @@ pub fn render(session: &Session, c: &Construct) -> Result<(Vec<f32>, u64), Strin
     })?;
     let audio = l.iter().zip(&r).flat_map(|(x, y)| [*x, *y]).collect();
     Ok((audio, a))
+}
+
+/// A construct's operator stages as the chain takes them, and its `set`
+/// lines as events at their bars (1-based; the event's `frame` is 0).
+pub fn stages_of(c: &Construct) -> Result<(Vec<StageSpec>, Vec<(f64, Event)>), String> {
+    let mut specs = Vec::new();
+    let mut index = Vec::new();
+    for s in &c.stages {
+        let Some(call) = &s.op else { continue };
+        let op = operator(&call.name).ok_or(format!("there is no operator `{}`", call.name))?;
+        let mut spec = StageSpec::new(op);
+        spec.mode = mode_of(call.words.first());
+        for arg in &call.args {
+            let k = op.index(&arg.name).ok_or(format!("{} has no parameter `{}`", op.name, arg.name))?;
+            spec.values[k] = arg.value;
+        }
+        index.push((s.name.as_str(), op));
+        specs.push(spec);
+    }
+    if specs.is_empty() {
+        return Err(format!("`{}` has no operator to render: write stage x := op(...)", c.name));
+    }
+    let mut lines = Vec::new();
+    for s in &c.sets {
+        let Some(si) = index.iter().position(|(n, _)| *n == s.stage) else { continue };
+        let Some(param) = index[si].1.index(&s.param) else { continue };
+        lines.push((s.bar, Event { frame: 0, stage: si, param, value: s.value }));
+    }
+    Ok((specs, lines))
 }
 
 /// Punch in and out: crossfade (interleaved stereo) from `under`, the audio

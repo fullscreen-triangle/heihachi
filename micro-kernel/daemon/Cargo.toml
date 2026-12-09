@@ -42,6 +42,8 @@ hound = "3.5"
 # the operators the pad plays and renders run (one implementation)
 sangoma-dsp = { path = "../sangoma-dsp" }
 rustfft = "6"
+# content hashes of a set's tracks
+sha2 = "0.10"
 
 # outbound http to ollama
 reqwest = { version = "0.11", features = ["json", "stream"] }
