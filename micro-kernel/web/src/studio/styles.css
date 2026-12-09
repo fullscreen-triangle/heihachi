@@ -537,3 +537,9 @@ table.as-table tr:hover td { cursor: default; }
 .live-entry .by { color: #4ec9b0; width: 70px; overflow: hidden; text-overflow: ellipsis; }
 .live-entry .kind { color: #c586c0; width: 80px; }
 .live-entry .text { color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+.midi-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 8px; background: var(--bg-side); border: 1px solid var(--border); border-radius: 4px; font-size: 12px; }
+.midi-row .midi-title { font-weight: 600; }
+.midi-row select { max-width: 260px; }
+.midi-row .midi-box { display: inline-flex; align-items: center; gap: 2px; }
+.midi-row .midi-info { color: var(--fg-dim, #888); }
+.midi-row .midi-info.bad { color: var(--bad, #e06c75); }

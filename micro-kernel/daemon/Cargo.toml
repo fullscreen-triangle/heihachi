@@ -44,6 +44,8 @@ sangoma-dsp = { path = "../sangoma-dsp" }
 rustfft = "6"
 # content hashes of a set's tracks
 sha2 = "0.10"
+# MIDI out (WinMM on Windows, CoreMIDI on macOS, ALSA on Linux)
+midir = "0.10"
 
 # outbound http to ollama
 reqwest = { version = "0.11", features = ["json", "stream"] }

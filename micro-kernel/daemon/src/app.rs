@@ -37,6 +37,7 @@ use crate::studio::Studio;
 use crate::machtig::{self, SetProject};
 
 mod live;
+mod midi;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../web/dist"]
@@ -61,6 +62,8 @@ pub struct App {
     pub live: RwLock<Option<live::LiveState>>,
     /// The live record's length, for followers waiting on it.
     pub live_seq: tokio::sync::watch::Sender<u64>,
+    /// MIDI out: the port, the map, and the thread that sends.
+    pub midi: midi::MidiHandle,
 }
 
 // ── launch ─────────────────────────────────────────────────────────────
@@ -322,6 +325,7 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
         set_busy: AtomicBool::new(false),
         live: RwLock::new(None),
         live_seq: tokio::sync::watch::channel(0).0,
+        midi: midi::MidiHandle::new(&home),
     });
 
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await {
@@ -363,6 +367,7 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
         });
     }
     tokio::spawn(live::resume(Arc::clone(&app)));
+    tokio::spawn(midi::follow(Arc::clone(&app)));
     prepare_project(Arc::clone(&app)).await;
     let router = Router::new().merge(server::router(Arc::clone(&app.core))).merge(router(app));
     axum::serve(listener, router).await?;
@@ -439,6 +444,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/assist/chat", post(chat))
         .fallback(assets)
         .merge(live::routes())
+        .merge(midi::routes())
         .with_state(app)
 }
 

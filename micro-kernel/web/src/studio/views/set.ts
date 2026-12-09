@@ -19,6 +19,7 @@ import type { Diagnostic } from '../api';
 import { monaco } from '../monaco';
 import type { Store } from '../store';
 import { button, type Tab } from '../workbench';
+import { MidiPanel } from './midi';
 import { LivePanel } from './live';
 
 interface Marker {
@@ -173,10 +174,12 @@ export class SetTab implements Tab {
   private off: (() => void)[] = [];
   private busy = false;
   private livePanel: LivePanel;
+  private midiPanel: MidiPanel;
   private liveTimer = 0;
 
   constructor(private store: Store) {
     this.livePanel = new LivePanel(store, () => this.liveChanged(), (t, bad) => this.say(t, bad));
+    this.midiPanel = new MidiPanel(store, (t, bad) => this.say(t, bad));
     this.pick.addEventListener('change', () => void this.open(this.pick.value));
     this.pathIn.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') void this.addTrack();
@@ -220,6 +223,7 @@ export class SetTab implements Tab {
       ]),
       this.status,
       this.livePanel.el,
+      this.midiPanel.el,
       el('div', { class: 'set-section-title' }, ['Tracks']),
       this.library,
       el('div', { class: 'set-section-title' }, ['Arrangement ', el('span', { class: 'set-hint' }, ['click a marker or the ruler to point at it'])]),
@@ -249,7 +253,10 @@ export class SetTab implements Tab {
         if (store.setActivity) this.say(store.setActivity);
         else void this.reload(false);
       }),
-      store.on('live', () => void this.livePanel.refresh()),
+      store.on('live', () => {
+        void this.livePanel.refresh();
+        void this.midiPanel.refresh();
+      }),
     );
     void this.init();
   }
@@ -828,7 +835,7 @@ export class SetTab implements Tab {
     if (!res.ok) throw new Error(`could not load ${b.file}`);
     this.ctx ??= new AudioContext();
     const buf = await this.ctx.decodeAudioData(await res.arrayBuffer());
-    this.stop();
+    this.stop(false); // the new transport replaces the old one
     const node = this.ctx.createBufferSource();
     node.buffer = buf;
     node.connect(this.ctx.destination);
@@ -839,6 +846,8 @@ export class SetTab implements Tab {
     };
     this.node = node;
     this.playing = { bounce: b, t0 };
+    // MIDI follows the render: its first bar sounds at t0 on this machine's clock
+    void this.midiPanel.transport({ bar: b.from_bar, atMs: Date.now() + (t0 - this.ctx.currentTime) * 1000 });
     const tick = () => {
       this.draw();
       if (this.playing) this.raf = requestAnimationFrame(tick);
@@ -846,7 +855,8 @@ export class SetTab implements Tab {
     this.raf = requestAnimationFrame(tick);
   }
 
-  private stop(): void {
+  private stop(midi = true): void {
+    if (midi && this.playing) void this.midiPanel.transport(null);
     try {
       this.node?.stop();
     } catch {
@@ -873,6 +883,7 @@ export class SetTab implements Tab {
   dispose(): void {
     this.stop();
     this.livePanel.dispose();
+    this.midiPanel.dispose();
     window.clearInterval(this.liveTimer);
     this.off.forEach((f) => f());
     this.editor.dispose();

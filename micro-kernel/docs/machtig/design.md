@@ -338,4 +338,41 @@ contribute changes to the live set from where they are.
      code); a guest sees a deck as missing while its track is still arriving (it waits
      for all tracks before writing the set); Windows asks once whether the studio may
      listen on the network (allow it, or friends cannot connect).
-7. MIDI out.
+7. MIDI out: the set's values as MIDI, on the audio's clock.
+   **Done 2026-12-09** (`daemon/src/machtig/midi.rs`, what is sent; `daemon/src/app/midi.rs`,
+   the port and the timing; `web/src/studio/views/midi.ts`, the row in the Set tab).
+   - *What*: a deck is a channel (the first deck on channel 1 by default, the next ones
+     after it). Its controls are control changes: gain 7, high 16, mid 17, low 18,
+     filter 19. dB runs linearly from -60 (value 0) to +6 (127), so 0 dB is 115 and
+     -inf is 0; the filter runs from -1 (0) through open (64) to 1 (127). A ramp is
+     sampled every 10 ms and sent only when the value changes. Note 60 is held while a
+     deck plays and note 61 while it holds a loop. A section the deck reaches sends a
+     note one beat long: intro 36, build 37, drop 38, break 39, outro 40, so lights can
+     follow the drops; a held loop sends its section on each pass. The MIDI clock runs at
+     the set's tempo (24 per beat), with song position, start or continue, and stop.
+     Every number is in the map (`.heihachi/midi.json`), with switches for controls,
+     notes and clock.
+   - *When*: a thread owns the port and sends a planned queue on this machine's clock.
+     The plan comes from the same timeline the mixer reads, so MIDI and audio cannot
+     disagree. It plays from the live set's clock (hosting or following; a guest uses
+     its measured offset), or, outside a live set, from the render the page plays (the
+     page posts the bar and the time its first sample sounds). An accepted proposal or
+     an edit re-plans from the present without a gap in the clock. Stop sends 0xFC and
+     all notes off on the decks' channels.
+   - *Preview*: `/api/app/midi/preview?from_bar&to_bar` lists what would be sent, by bar,
+     without sending it.
+   - Measured on the e2e set (two real tracks, 278 bars; 41 checks), sent to the
+     Microsoft GS Wavetable Synth with notes off:
+     - the preview gave 96 clocks per bar (26,688);
+     - a's drop1 note fell on its marker bar;
+     - the 8-bar hold was note 61 from bar 102 to 110;
+     - the fade ended at value 0, and a.high 0 → -6 dB fell monotonically to 104;
+     - b's low went to 0 at its start (bar 82) and back to 115 at the swap.
+     - Played from the page, 222 messages went out in 3.0 s, against 210 clocks
+       expected. After the stop only the stop itself went out.
+     - Hosted live, a change at bar 7 was in the plan 0.6 s after it was accepted, and
+       the clock went on through the re-plan.
+   - Not yet: MIDI in (a controller moving the set's values would be a proposal, so it
+     must act two bars ahead: fine for a fader that starts a ramp, not for scratching);
+     a MIDI clock *from* another program; notes and CCs from Sangoma constructs.
+     Timing is measured only as a count over seconds, not against a second device.

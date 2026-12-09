@@ -17,6 +17,7 @@
 
 pub mod analysis;
 pub mod live;
+pub mod midi;
 pub mod mixer;
 pub mod plan;
 
