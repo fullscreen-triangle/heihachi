@@ -59,6 +59,9 @@ cp -R "$APP" "$DIST/dmg/"
 ln -s /Applications "$DIST/dmg/Applications"
 OUT="$DIST/HeihachiStudio-$VERSION-macos.dmg"
 rm -f "$OUT"
-hdiutil create -volname "Heihachi Studio" -srcfolder "$DIST/dmg" -ov -format UDZO "$OUT"
+# hdiutil's own estimate of the image size can come out short ("No space left
+# on device"): give it the folder's size with room to spare
+MB=$(du -sm "$DIST/dmg" | cut -f1)
+hdiutil create -volname "Heihachi Studio" -srcfolder "$DIST/dmg" -fs HFS+ -size "$((MB + MB / 4 + 20))m" -ov -format UDZO "$OUT"
 rm -rf "$DIST/dmg"
 echo "built $OUT"
