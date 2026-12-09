@@ -293,4 +293,49 @@ contribute changes to the live set from where they are.
      a render; tempo changes inside a set (`tempo` is one value).
 6. Distributed sets: the peer endpoint and invites, the master's record, set clock,
    proposals and refusals, track transfer by hash.
+   **Done 2026-12-09** (`daemon/src/machtig/live.rs`, the rules; `daemon/src/app/live.rs`,
+   the endpoints; `web/src/studio/views/live.ts`, the panel and the live player).
+   - *Record*: entries `tracks` (every track by hash, with the master's analysis, so
+     nobody re-analyses), `file` (a `.sgn` a deck plays), `mix` (text appended to the
+     program, with the bar it first acts at when the set was playing), `play` / `stop`
+     (the set clock: bar B at master time T). The program is every `mix` text in order.
+     A replica takes an entry only as the next one, and refuses a different entry at a
+     position it holds. Kept as `live/record.json` in the set's folder on every machine.
+   - *Hosting*: "Host this set" starts a record from the set as it stands and opens the
+     peer endpoint on the machine's Tailscale address (found with `tailscale ip -4`),
+     port 7790. An address outside 100.64.0.0/10 / fd7a:115c:a1e0::/48 (or loopback, for
+     two studios on one machine) is refused. The endpoint carries only `/peer/join`,
+     `/peer/clock`, `/peer/record` (long poll), `/peer/propose` and
+     `/peer/track/<hash>`; the studio API stays on loopback. While hosted, set.mix is
+     changed only by proposals, and a track's markers or tempo only while the set is
+     stopped (they would move what already played); added tracks enter the record.
+   - *Invites*: one per friend (`machtig://<address>/<set>/<code>`, 26 letters, about
+     128 bits). The master keeps only hashes of codes and tokens. Joining trades the
+     code for a token (joining again replaces it); revoking ends both.
+   - *Joining*: the guest's studio fetches the record and the tracks it lacks (checked
+     against their SHA-256), writes the set into `sets/<set>-from-<address>/`, keeps
+     following by long poll, and re-measures its clock offset every 15 s (five round
+     trips, the quickest counts, as NTP does). A restarted guest rejoins with its token.
+     When the master ends the set, the guest's folder is an ordinary set (it can host
+     it from the record).
+   - *Proposals*: from the editor (lines added at the end of set.mix; Save proposes
+     them) or from the prompt's Accept. The guest checks first against its copy, then
+     the master judges against the set as it stands: it must check; it may not change
+     the set's name or tempo; and while the clock runs it must act at least two bars
+     after the present (2.8 s at 174 BPM: the time to travel and to render), or it is
+     refused with "next possible: bar N". Refusals give the line in the proposal.
+   - *Live play*: each studio renders two bars at a time (`/api/app/set/chunk`, with the
+     4 s pre-roll), six bars ahead, and schedules them on the master's clock; an
+     accepted change re-renders from the bar it acts at.
+   - Measured with two studios on this machine (A hosting on its Tailscale address, B
+     joined by invite; 44 checks): B fetched both tracks (74 MB) in 2.1 s; the clock
+     offset came out 0 ms; the same bars render to the same bytes on A and B; A and B
+     put the set's present within 0.001 bar of each other; a change for bar 3 at bar
+     2.47 was refused with "next possible: bar 5", and at bar 5 accepted, after which
+     B's page re-rendered from bar 5; a revoked invite shut B out (401) and could not
+     join again. Not measured yet: two machines over a real tailnet.
+   - Not yet: pad takes from afar (the pad plays song projects; in a set, `pad` is
+     code); a guest sees a deck as missing while its track is still arriving (it waits
+     for all tracks before writing the set); Windows asks once whether the studio may
+     listen on the network (allow it, or friends cannot connect).
 7. MIDI out.

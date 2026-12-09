@@ -23,7 +23,8 @@ export type Topic =
   | 'tags'
   | 'pointer'
   | 'examples'
-  | 'set';
+  | 'set'
+  | 'live';
 
 export interface LogLine {
   at: Date;

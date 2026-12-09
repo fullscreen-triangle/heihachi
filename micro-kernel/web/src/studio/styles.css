@@ -510,3 +510,30 @@ table.as-table tr:hover td { cursor: default; }
 .set-prompt { resize: vertical; width: 100%; box-sizing: border-box; }
 .set-proposal { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .set-proposal-text { background: var(--bg-side); border: 1px solid var(--border); padding: 6px; margin: 0; white-space: pre-wrap; font-family: 'Cascadia Code', Consolas, monospace; font-size: 12px; }
+
+/* live sets */
+.live-panel { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; background: var(--bg-side); border: 1px solid var(--border); border-radius: 4px; font-size: 12px; }
+.live-panel > .live-title, .live-panel > input, .live-panel > button, .live-panel > .sep { display: inline-flex; }
+.live-panel:not(:has(.live-row)) { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px; }
+.live-panel .sep { width: 1px; height: 18px; background: var(--border); }
+.live-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.live-row .grow { flex: 1; }
+.live-title { font-weight: 600; color: var(--fg-dim); }
+.live-title.on { color: var(--accent); }
+.live-in { background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: 3px; padding: 3px 6px; font: inherit; font-size: 12px; min-width: 220px; }
+.live-in.short { min-width: 90px; width: 110px; }
+.live-in.wide { min-width: 420px; font-family: 'Cascadia Code', Consolas, monospace; }
+.live-peer { background: var(--bg-input); border-radius: 10px; padding: 1px 4px 1px 8px; display: inline-flex; align-items: center; gap: 2px; color: var(--fg-dim); }
+.live-peer.joined { color: var(--ok); }
+.live-peer.revoked { text-decoration: line-through; opacity: .6; padding-right: 8px; }
+.btn.tiny { padding: 0 5px; font-size: 11px; background: transparent; }
+.live-clock { font-family: 'Cascadia Code', Consolas, monospace; color: var(--fg-bright); min-width: 110px; text-align: right; }
+.live-listen { color: var(--fg-dim); display: inline-flex; align-items: center; gap: 3px; }
+.live-invite { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.live-invite:empty { display: none; }
+.live-record { display: flex; flex-direction: column; max-height: 120px; overflow: auto; font-family: 'Cascadia Code', Consolas, monospace; font-size: 11px; }
+.live-entry { display: flex; gap: 8px; white-space: nowrap; }
+.live-entry .seq { color: var(--fg-dim); width: 32px; }
+.live-entry .by { color: #4ec9b0; width: 70px; overflow: hidden; text-overflow: ellipsis; }
+.live-entry .kind { color: #c586c0; width: 80px; }
+.live-entry .text { color: var(--fg); overflow: hidden; text-overflow: ellipsis; }

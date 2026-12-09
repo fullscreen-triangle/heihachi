@@ -538,6 +538,7 @@ pub fn check(source: &str, set: &SetView) -> (CheckResult, Option<Timeline>) {
     }
 
     let mut order = 0usize;
+    let mut block_times: Vec<(usize, f64)> = Vec::new();
     for block in &prog.blocks {
         let t = match resolve(&block.at, &decks, sr, bar) {
             Ok(t) => t,
@@ -556,6 +557,7 @@ pub fn check(source: &str, set: &SetView) -> (CheckResult, Option<Timeline>) {
             continue;
         }
         let t = t.max(0.0);
+        block_times.push((block.line, t));
         let at_bar = t / bar + 1.0;
         for st in &block.statements {
             order += 1;
@@ -844,6 +846,7 @@ pub fn check(source: &str, set: &SetView) -> (CheckResult, Option<Timeline>) {
         sample_rate: set.sample_rate,
         bar_frames: bar,
         length,
+        blocks: block_times,
         decks: decks
             .into_iter()
             .map(|d| DeckPlan { id: d.id, track: d.track, track_id: set.tracks[d.track].id.to_string(), segments: d.segments, controls: d.controls, effects: d.effects })

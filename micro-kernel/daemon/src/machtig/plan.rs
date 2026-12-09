@@ -47,6 +47,8 @@ pub struct Timeline {
     /// Frames the set runs: to the last deck's end.
     pub length: f64,
     pub decks: Vec<DeckPlan>,
+    /// Each block's line and the frame it acts at, in program order.
+    pub blocks: Vec<(usize, f64)>,
 }
 
 impl Timeline {

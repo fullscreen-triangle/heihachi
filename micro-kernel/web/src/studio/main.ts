@@ -594,6 +594,9 @@ async function main() {
         store.setActivity = null;
         store.emit('set');
         break;
+      case 'live':
+        store.emit('live');
+        break;
       case 'set-progress':
         store.setActivity = String(ev.message ?? '');
         store.emit('set');

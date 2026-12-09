@@ -403,7 +403,7 @@ mod tests {
     const SR: u32 = 44_100;
 
     fn tl(decks: Vec<DeckPlan>, length: f64) -> Timeline {
-        Timeline { tempo: 174.0, sample_rate: SR, bar_frames: 240.0 / 174.0 * SR as f64, length, decks }
+        Timeline { tempo: 174.0, sample_rate: SR, bar_frames: 240.0 / 174.0 * SR as f64, length, decks, blocks: Vec::new() }
     }
 
     fn deck_plan(segments: Vec<Segment>, controls: Vec<ControlEvent>) -> DeckPlan {

@@ -19,6 +19,7 @@ import type { Diagnostic } from '../api';
 import { monaco } from '../monaco';
 import type { Store } from '../store';
 import { button, type Tab } from '../workbench';
+import { LivePanel } from './live';
 
 interface Marker {
   id: string;
@@ -171,8 +172,11 @@ export class SetTab implements Tab {
   private raf = 0;
   private off: (() => void)[] = [];
   private busy = false;
+  private livePanel: LivePanel;
+  private liveTimer = 0;
 
   constructor(private store: Store) {
+    this.livePanel = new LivePanel(store, () => this.liveChanged(), (t, bad) => this.say(t, bad));
     this.pick.addEventListener('change', () => void this.open(this.pick.value));
     this.pathIn.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') void this.addTrack();
@@ -215,6 +219,7 @@ export class SetTab implements Tab {
         button('Stop', () => this.stop(), { icon: 'stop', cls: 'btn small' }),
       ]),
       this.status,
+      this.livePanel.el,
       el('div', { class: 'set-section-title' }, ['Tracks']),
       this.library,
       el('div', { class: 'set-section-title' }, ['Arrangement ', el('span', { class: 'set-hint' }, ['click a marker or the ruler to point at it'])]),
@@ -223,7 +228,7 @@ export class SetTab implements Tab {
         el('div', { class: 'set-left' }, [
           el('div', { class: 'set-section-title' }, [
             'set.mix ',
-            button('Save', () => void this.save(), { cls: 'btn small', title: 'Save (Ctrl+S)' }),
+            button('Save', () => void this.save(), { cls: 'btn small', title: 'Save (Ctrl+S); in a live set, propose the lines added at the end' }),
           ]),
           host,
           this.problems,
@@ -244,6 +249,7 @@ export class SetTab implements Tab {
         if (store.setActivity) this.say(store.setActivity);
         else void this.reload(false);
       }),
+      store.on('live', () => void this.livePanel.refresh()),
     );
     void this.init();
   }
@@ -361,6 +367,21 @@ export class SetTab implements Tab {
 
   async save(): Promise<void> {
     if (!this.state) return;
+    if (this.livePanel.active) {
+      // the record is the set: what was added at the end is proposed
+      const text = this.model.getValue();
+      if (!text.startsWith(this.saved.replace(/\s*$/, ''))) {
+        this.say('in a live set the lines above are the record: add new lines at the end, then Propose', true);
+        return;
+      }
+      const added = text.slice(this.saved.replace(/\s*$/, '').length).trim();
+      if (!added) {
+        this.say('nothing added to propose');
+        return;
+      }
+      await this.proposeText(added);
+      return;
+    }
     try {
       await this.store.api.put('/api/app/set/source', { source: this.model.getValue() });
       await this.reload(false);
@@ -431,8 +452,12 @@ export class SetTab implements Tab {
             ])
           : el('span', {}, ['not analysed']),
         el('span', { class: 'grow' }),
-        button('Markers…', () => void this.editMarkers(t), { cls: 'btn small', title: 'Correct the markers, the tempo or the first downbeat by hand' }),
-        button('Remove', () => void this.remove(t), { cls: 'btn small', title: 'Take the track out of the set (the file stays where it is)' }),
+        ...(this.livePanel.session?.role === 'guest'
+          ? [el('span', { class: 'set-hint' }, ['from the master'])]
+          : [
+              button('Markers…', () => void this.editMarkers(t), { cls: 'btn small', title: 'Correct the markers, the tempo or the first downbeat by hand' }),
+              button('Remove', () => void this.remove(t), { cls: 'btn small', title: 'Take the track out of the set (the file stays where it is)' }),
+            ]),
       ]);
       this.library.append(el('div', { class: 'set-track' }, [head, wave]));
       requestAnimationFrame(() => this.drawWave(wave, t));
@@ -660,6 +685,12 @@ export class SetTab implements Tab {
         g.lineWidth = 1;
       }
     }
+    // the live set's present
+    const lb = this.livePanel.session?.clock.state === 'playing' ? this.livePanel.player.barAt(Date.now()) : null;
+    if (lb != null && lb >= 1) {
+      g.fillStyle = '#e05a3c';
+      g.fillRect(x((lb - 1) * tl.bar_frames), 18, 2, h - 18);
+    }
     // the playhead
     if (this.playing && this.ctx) {
       const secs = this.ctx.currentTime - this.playing.t0;
@@ -733,7 +764,38 @@ export class SetTab implements Tab {
     }
   }
 
+  private async proposeText(text: string): Promise<boolean> {
+    this.say('proposing…');
+    const r = await this.livePanel.propose(text);
+    if (r.accepted) {
+      this.say(`accepted as entry #${r.seq}${r.at_bar != null ? `, acting at bar ${r.at_bar.toFixed(2)}` : ''}`);
+      await this.reload(true);
+      return true;
+    }
+    const first = r.refusals?.[0];
+    this.say(first ? `refused: ${first.message} → ${first.remedy}` : `refused: ${r.error ?? 'no answer'}`, true);
+    return false;
+  }
+
+  private liveChanged(): void {
+    void this.reload(true);
+    const playing = this.livePanel.session?.clock.state === 'playing';
+    if (playing && !this.liveTimer) this.liveTimer = window.setInterval(() => this.draw(), 100);
+    if (!playing && this.liveTimer) {
+      window.clearInterval(this.liveTimer);
+      this.liveTimer = 0;
+      this.draw();
+    }
+  }
+
   private async accept(text: string): Promise<void> {
+    if (this.livePanel.active) {
+      if (await this.proposeText(text.trim())) {
+        clear(this.proposal);
+        this.promptIn.value = '';
+      }
+      return;
+    }
     const src = this.model.getValue().replace(/\s*$/, '\n') + text.trim() + '\n';
     this.model.setValue(src);
     await this.save();
@@ -810,6 +872,8 @@ export class SetTab implements Tab {
 
   dispose(): void {
     this.stop();
+    this.livePanel.dispose();
+    window.clearInterval(this.liveTimer);
     this.off.forEach((f) => f());
     this.editor.dispose();
     this.model.dispose();

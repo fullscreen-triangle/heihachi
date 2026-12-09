@@ -16,6 +16,7 @@
 //! converted as its deck reads it.
 
 pub mod analysis;
+pub mod live;
 pub mod mixer;
 pub mod plan;
 

@@ -36,6 +36,8 @@ use crate::server::{self, AppState, ServerMessage};
 use crate::studio::Studio;
 use crate::machtig::{self, SetProject};
 
+mod live;
+
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../web/dist"]
 struct Assets;
@@ -55,6 +57,10 @@ pub struct App {
     pub set: RwLock<Option<SetProject>>,
     /// A track is being read into the set, or the set is rendering.
     pub set_busy: AtomicBool,
+    /// The live set this studio hosts or follows (machtig, step 6).
+    pub live: RwLock<Option<live::LiveState>>,
+    /// The live record's length, for followers waiting on it.
+    pub live_seq: tokio::sync::watch::Sender<u64>,
 }
 
 // ── launch ─────────────────────────────────────────────────────────────
@@ -314,6 +320,8 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
         tags_pending: AtomicBool::new(false),
         set: RwLock::new(None),
         set_busy: AtomicBool::new(false),
+        live: RwLock::new(None),
+        live_seq: tokio::sync::watch::channel(0).0,
     });
 
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await {
@@ -354,6 +362,7 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
             }
         });
     }
+    tokio::spawn(live::resume(Arc::clone(&app)));
     prepare_project(Arc::clone(&app)).await;
     let router = Router::new().merge(server::router(Arc::clone(&app.core))).merge(router(app));
     axum::serve(listener, router).await?;
@@ -395,6 +404,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/app/set/tracks/:id/remove", post(set_remove_track))
         .route("/api/app/set/peaks", get(set_peaks))
         .route("/api/app/set/render", post(set_render))
+        .route("/api/app/set/chunk", post(set_chunk))
         .route("/api/app/set/bounce", get(set_bounce))
         .route("/api/app/set/prompt", post(set_prompt))
         .route("/api/app/pad/take", post(pad_take).layer(axum::extract::DefaultBodyLimit::max(32 << 20)))
@@ -428,6 +438,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/assist/models", get(models))
         .route("/api/assist/chat", post(chat))
         .fallback(assets)
+        .merge(live::routes())
         .with_state(app)
 }
 
@@ -2701,6 +2712,9 @@ async fn sets_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response 
 
 async fn sets_create(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<OpenRequest>) -> Response {
     guard!(app, headers);
+    if app.live.read().await.is_some() {
+        return err(StatusCode::CONFLICT, "a live set is running: end it before opening another set");
+    }
     let _ = std::fs::create_dir_all(sets_root(&app));
     match SetProject::create(&sets_root(&app), body.name.trim()) {
         Ok(p) => {
@@ -2715,6 +2729,9 @@ async fn sets_create(State(app): State<Arc<App>>, headers: HeaderMap, Json(body)
 
 async fn set_open(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<OpenRequest>) -> Response {
     guard!(app, headers);
+    if app.live.read().await.is_some() {
+        return err(StatusCode::CONFLICT, "a live set is running: end it before opening another set");
+    }
     if !machtig::list_sets(&sets_root(&app)).contains(&body.name) {
         return err(StatusCode::NOT_FOUND, format!("no set {:?}", body.name));
     }
@@ -2742,6 +2759,9 @@ struct SourceBody {
 async fn set_source(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SourceBody>) -> Response {
     guard!(app, headers);
     ensure_set(&app).await;
+    if let Some(why) = live::edits_refused(&app).await {
+        return err(StatusCode::CONFLICT, why);
+    }
     {
         let set = app.set.read().await;
         let Some(p) = set.as_ref() else { return err(StatusCode::CONFLICT, "no set is open") };
@@ -2783,6 +2803,9 @@ struct AddTrack {
 async fn set_add_track(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<AddTrack>) -> Response {
     guard!(app, headers);
     ensure_set(&app).await;
+    if app.live.read().await.as_ref().is_some_and(|l| matches!(l.role, live::Role::Guest)) {
+        return err(StatusCode::CONFLICT, "this set follows its master; only the master adds tracks");
+    }
     let path = PathBuf::from(body.path.trim());
     if !path.is_file() {
         return err(StatusCode::NOT_FOUND, format!("there is no file {}", path.display()));
@@ -2806,6 +2829,7 @@ async fn set_add_track(State(app): State<Arc<App>>, headers: HeaderMap, Json(bod
             return err(StatusCode::UNPROCESSABLE_ENTITY, e);
         }
     }
+    live::tracks_changed(&app).await;
     broadcast(&app, serde_json::json!({ "kind": "set" }));
     set_response(&app).await
 }
@@ -2820,6 +2844,9 @@ struct EditTrack {
 async fn set_edit_track(State(app): State<Arc<App>>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>, Json(body): Json<EditTrack>) -> Response {
     guard!(app, headers);
     ensure_set(&app).await;
+    if let Some(why) = live::track_edit_refused(&app).await {
+        return err(StatusCode::CONFLICT, why);
+    }
     {
         let mut set = app.set.write().await;
         let Some(p) = set.as_mut() else { return err(StatusCode::CONFLICT, "no set is open") };
@@ -2858,6 +2885,7 @@ async fn set_edit_track(State(app): State<Arc<App>>, headers: HeaderMap, axum::e
             return err(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
     }
+    live::tracks_changed(&app).await;
     broadcast(&app, serde_json::json!({ "kind": "set" }));
     set_response(&app).await
 }
@@ -2865,6 +2893,9 @@ async fn set_edit_track(State(app): State<Arc<App>>, headers: HeaderMap, axum::e
 async fn set_remove_track(State(app): State<Arc<App>>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
     guard!(app, headers);
     ensure_set(&app).await;
+    if let Some(why) = live::track_edit_refused(&app).await {
+        return err(StatusCode::CONFLICT, why);
+    }
     {
         let mut set = app.set.write().await;
         let Some(p) = set.as_mut() else { return err(StatusCode::CONFLICT, "no set is open") };
@@ -2877,6 +2908,7 @@ async fn set_remove_track(State(app): State<Arc<App>>, headers: HeaderMap, axum:
             return err(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
     }
+    live::tracks_changed(&app).await;
     broadcast(&app, serde_json::json!({ "kind": "set" }));
     set_response(&app).await
 }
@@ -2931,6 +2963,49 @@ struct SetRenderBody {
     to_bar: Option<f64>,
 }
 
+/// Render a set's program over set bars `from_bar`..`to_bar` (both or
+/// neither: the whole set) into `sink`. Returns the timeline, the first frame
+/// and the stats.
+pub(crate) fn render_set(
+    p: &SetProject,
+    source: &str,
+    from_bar: Option<f64>,
+    to_bar: Option<f64>,
+    sink: &mut dyn FnMut(&[f32]),
+) -> Result<(machtig::plan::Timeline, f64, machtig::mixer::Stats), (StatusCode, String)> {
+    let (check, timeline) = p.check(source);
+    let Some(tl) = timeline else {
+        let first = check.diagnostics.iter().find(|d| d.severity == crate::lang::Severity::Error).map(|d| format!("line {}: {}", d.line, d.message)).unwrap_or_default();
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("the set does not check, so it cannot be rendered: {first}")));
+    };
+    if tl.decks.is_empty() {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "the set has no deck playing anything yet".into()));
+    }
+    let mut decoded = Vec::new();
+    for t in &p.set.tracks {
+        if tl.decks.iter().any(|d| d.track_id == t.id) {
+            decoded.push(Some(p.decoded(t).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?));
+        } else {
+            decoded.push(None);
+        }
+    }
+    let empty: Vec<f32> = Vec::new();
+    let sources: Vec<machtig::mixer::Source> = decoded
+        .iter()
+        .map(|d| match d {
+            Some(d) => machtig::mixer::Source { audio: &d.0, rate: d.1 },
+            None => machtig::mixer::Source { audio: &empty, rate: p.set.sample_rate },
+        })
+        .collect();
+    let (from, to) = match (from_bar, to_bar) {
+        (Some(a), Some(b)) if b > a && a >= 1.0 => ((a - 1.0) * tl.bar_frames, (b - 1.0) * tl.bar_frames),
+        (None, None) => (0.0, f64::INFINITY),
+        _ => return Err((StatusCode::UNPROCESSABLE_ENTITY, "give from_bar and to_bar (to after from, from at least 1), or neither for the whole set".into())),
+    };
+    let stats = machtig::mixer::render(&tl, &sources, from, to, sink);
+    Ok((tl, from, stats))
+}
+
 async fn set_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SetRenderBody>) -> Response {
     guard!(app, headers);
     ensure_set(&app).await;
@@ -2940,43 +3015,15 @@ async fn set_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body):
         let set = app2.set.blocking_read();
         let p = set.as_ref().ok_or((StatusCode::CONFLICT, "no set is open".to_string()))?;
         let source = p.source();
-        let (check, timeline) = p.check(&source);
-        let Some(tl) = timeline else {
-            let first = check.diagnostics.iter().find(|d| d.severity == crate::lang::Severity::Error).map(|d| format!("line {}: {}", d.line, d.message)).unwrap_or_default();
-            return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("the set does not check, so it cannot be rendered: {first}")));
-        };
-        if tl.decks.is_empty() {
-            return Err((StatusCode::UNPROCESSABLE_ENTITY, "the set has no deck playing anything yet".into()));
-        }
-        let mut decoded = Vec::new();
-        for t in &p.set.tracks {
-            if tl.decks.iter().any(|d| d.track_id == t.id) {
-                decoded.push(Some(p.decoded(t).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?));
-            } else {
-                decoded.push(None);
-            }
-        }
-        let empty: Vec<f32> = Vec::new();
-        let sources: Vec<machtig::mixer::Source> = decoded
-            .iter()
-            .map(|d| match d {
-                Some(d) => machtig::mixer::Source { audio: &d.0, rate: d.1 },
-                None => machtig::mixer::Source { audio: &empty, rate: p.set.sample_rate },
-            })
-            .collect();
-        let (from, to) = match (body.from_bar, body.to_bar) {
-            (Some(a), Some(b)) if b > a && a >= 1.0 => ((a - 1.0) * tl.bar_frames, (b - 1.0) * tl.bar_frames),
-            (None, None) => (0.0, f64::INFINITY),
-            _ => return Err((StatusCode::UNPROCESSABLE_ENTITY, "give from_bar and to_bar (to after from, from at least 1), or neither for the whole set".into())),
-        };
         let n = std::fs::read_dir(p.dir.join("bounces")).map(|d| d.flatten().filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("wav")).count()).unwrap_or(0);
         let name = format!("r{:04}", n + 1);
+        let _ = std::fs::create_dir_all(p.dir.join("bounces"));
         let path = p.dir.join("bounces").join(format!("{name}.wav"));
-        let spec = hound::WavSpec { channels: 2, sample_rate: tl.sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let spec = hound::WavSpec { channels: 2, sample_rate: p.set.sample_rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
         let mut w = hound::WavWriter::create(&path, spec).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         let started = std::time::Instant::now();
         let mut failed = None;
-        let stats = machtig::mixer::render(&tl, &sources, from, to, &mut |chunk| {
+        let rendered = render_set(p, &source, body.from_bar, body.to_bar, &mut |chunk| {
             if failed.is_none() {
                 for v in chunk {
                     if let Err(e) = w.write_sample(*v) {
@@ -2986,6 +3033,14 @@ async fn set_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body):
                 }
             }
         });
+        let (tl, from, stats) = match rendered {
+            Ok(x) => x,
+            Err(e) => {
+                drop(w);
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+        };
         if let Some(e) = failed {
             return Err((StatusCode::INTERNAL_SERVER_ERROR, e));
         }
@@ -3008,6 +3063,41 @@ async fn set_render(State(app): State<Arc<App>>, headers: HeaderMap, Json(body):
             broadcast(&app, serde_json::json!({ "kind": "set" }));
             Json(info).into_response()
         }
+        Ok(Err((code, e))) => err(code, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Set bars rendered and sent as a WAV (16-bit), not kept: what live play
+/// schedules, a few bars at a time.
+async fn set_chunk(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<SetRenderBody>) -> Response {
+    guard!(app, headers);
+    ensure_set(&app).await;
+    let (Some(a), Some(b)) = (body.from_bar, body.to_bar) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "give from_bar and to_bar") };
+    if b - a > 64.0 {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "a chunk is at most 64 bars");
+    }
+    let app2 = Arc::clone(&app);
+    let result = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, (StatusCode, String)> {
+        let set = app2.set.blocking_read();
+        let p = set.as_ref().ok_or((StatusCode::CONFLICT, "no set is open".to_string()))?;
+        let source = p.source();
+        let mut samples: Vec<f32> = Vec::new();
+        render_set(p, &source, Some(a), Some(b), &mut |c| samples.extend_from_slice(c))?;
+        let mut out = std::io::Cursor::new(Vec::with_capacity(samples.len() * 2 + 44));
+        {
+            let spec = hound::WavSpec { channels: 2, sample_rate: p.set.sample_rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+            let mut w = hound::WavWriter::new(&mut out, spec).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            for v in &samples {
+                let _ = w.write_sample((v.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+            }
+            w.finalize().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        Ok(out.into_inner())
+    })
+    .await;
+    match result {
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "audio/wav")], bytes).into_response(),
         Ok(Err((code, e))) => err(code, e),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
