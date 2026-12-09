@@ -105,7 +105,14 @@ jobs:
         working-directory: micro-kernel
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' daemon/Cargo.toml | head -1)
-          bash packaging/macos/build-app.sh "$VERSION"
+          set -o pipefail
+          bash packaging/macos/build-app.sh "$VERSION" 2>&1 | tee build.log
+      # the log's end as an annotation, which anyone can read on the run page
+      - name: Show why the build failed
+        if: failure()
+        working-directory: micro-kernel
+        run: |
+          echo "::error title=macOS build::$(grep -v '^ *Compiling ' build.log | tail -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
       - uses: actions/upload-artifact@v4
         with:
           name: heihachi-studio-macos
