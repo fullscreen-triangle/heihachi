@@ -82,12 +82,19 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      # names without the version, so the links friends keep always fetch the
+      # newest: …/releases/latest/download/HeihachiStudio-windows-setup.exe
+      - name: Version-less copies
+        run: |
+          cp out/HeihachiStudio-*-windows-setup.exe out/HeihachiStudio-windows-setup.exe
+          cp out/HeihachiStudio-*-macos.dmg out/HeihachiStudio-macos.dmg
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
           name: Heihachi Studio ${{ github.ref_name }}
           files: out/*
           body: |
-            **Windows:** run `HeihachiStudio-…-windows-setup.exe`. Windows may say it protected your PC (the installer is not signed): choose *More info → Run anyway*.
-            **macOS:** open the `.dmg` and drag Heihachi Studio to Applications, then open it. It is not signed by Apple, so the first time macOS refuses: open *System Settings → Privacy & Security*, scroll down and click *Open Anyway* next to Heihachi Studio.
-            The studio opens in your browser. Add an OpenAI or DeepSeek key under Settings (the key icon).
+            **Windows:** download and run `HeihachiStudio-windows-setup.exe`. Windows may say it protected your PC (the installer is not signed): choose *More info → Run anyway*.
+            **macOS:** open `HeihachiStudio-macos.dmg` and drag Heihachi Studio to Applications, then open it. It is not signed by Apple, so the first time macOS refuses: open *System Settings → Privacy & Security*, scroll down and click *Open Anyway* next to Heihachi Studio.
+            The studio opens in your browser. For the assistant, add an OpenAI or DeepSeek key under Settings (the key icon).
+            **Mixing together:** open the Set tab. One of you clicks *Host this set*, then *Invite…* and sends the invite in a chat message; the other pastes it into *Join*. Nothing else to install, no account, no router settings.

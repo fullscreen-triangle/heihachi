@@ -2,7 +2,7 @@
 
 [package]
 name = "heihachi-daemon"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Local runtime graph daemon and CLI for the heihachi micro-kernel"
 license = "MIT"
@@ -66,6 +66,10 @@ tower = { version = "0.4", features = ["util"] }
 clack-host = "0.1.1"
 clack-extensions = { version = "0.1.1", features = ["clack-host", "params"] }
 symphonia = { version = "0.5", features = ["mp3", "flac", "wav", "pcm", "vorbis", "ogg", "aac", "isomp4", "alac"] }
+iroh = "1.6"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server"] }
+http-body-util = "0.1"
 
 [profile.release]
 opt-level = 3

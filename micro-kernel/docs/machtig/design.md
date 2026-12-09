@@ -176,9 +176,13 @@ contribute changes to the live set from where they are.
 - **Reaching the master.** The studio API stays loopback-only. The master opens a
   separate peer endpoint that carries only proposals, the record and track files, and
   admits a friend by an invite code the master hands out (one per friend, revocable).
-  Friends reach that endpoint over a private Tailscale network (decided 2026-12-06):
-  no open port, encrypted, and the endpoint listens only on the master's Tailscale
-  address. The same network works without it; a forwarded port is not supported.
+  Friends reach that endpoint over the internet by the master studio's id (decided
+  2026-12-09, replacing Tailscale, which asked every friend for an extra app and an
+  account): each studio has an iroh endpoint, so the connection is QUIC, end-to-end
+  encrypted and keyed by the studios' own keys. Studios connect directly when their
+  routers allow it, and otherwise through n0's public relays, which pass the
+  encrypted stream on without being able to read it. A tailnet or loopback address
+  still works; a forwarded port is not supported.
 - **The master is the room.** If the master leaves, the set stops for everyone; the
   record is on every machine, so any instance can be made the new master from it.
 
@@ -376,3 +380,41 @@ contribute changes to the live set from where they are.
      must act two bars ahead: fine for a fader that starts a ramp, not for scratching);
      a MIDI clock *from* another program; notes and CCs from Sangoma constructs.
      Timing is measured only as a count over seconds, not against a second device.
+8. Friends: an installer for people who are not developers, and live sets over the
+   internet.
+   **Done 2026-12-09** (`daemon/src/app/p2p.rs`; the Live panel; the release workflow).
+   - *Reaching each other*: every studio has an iroh endpoint (iroh 1.6, n0's address
+     lookup and public relays). Its key is kept in `.heihachi/p2p.key`, so its id, and so
+     its invites, survive restarts. "Host this set" now shares the set by that id with
+     no address to fill in. An invite is `machtig://<studio id>/<set>/<code>`. The peer
+     protocol is unchanged: HTTP/1.1, one request per QUIC stream. The host closes
+     connections at once while it hosts nothing. An address (tailnet or loopback) still
+     goes over TCP; a LAN or public IP is still refused.
+   - *Tracks* now stream to a `.part` file and are hashed as they arrive. The guest's
+     status shows "12.3 of 72.6 MB, 0.12 MB/s". A transfer that gets no data for 60 s is
+     retried.
+   - *Downloads*: the release workflow (`.github/workflows/studio-release.yml`, on a
+     `studio-v*` tag) builds the Windows installer and the macOS disk image. It also
+     adds copies without the version in their names, so these links always fetch the
+     newest release:
+     `https://github.com/fullscreen-triangle/heihachi/releases/latest/download/HeihachiStudio-windows-setup.exe`
+     and `.../HeihachiStudio-macos.dmg`. A release starts as a draft; it is public only
+     once published by hand.
+   - Measured with two studios on this machine over iroh (41 checks; the TCP run still
+     passes 44):
+     - hosting took 1–9 s, the time to reach a relay;
+     - over a direct path, B had both tracks (74 MB) in 6.1 s, with a clock offset of
+       1 ms, and the bars rendered identically on A and B;
+     - proposals, refusals ("next possible: bar 5"), re-rendering from the change's bar
+       and revoking all behaved as over TCP;
+     - with B forced through the relays (`HEIHACHI_P2P_RELAY_ONLY=1`), the round trip
+       was 62–71 ms, the clock offset −2 to 5 ms, and tracks arrived at **0.12 MB/s**,
+       about 10 minutes for a 72 MB WAV. n0's public relays are rate-limited, so homes
+       whose routers refuse a direct path wait that long for WAVs (MP3s are about 10×
+       smaller).
+   - Not yet:
+     - two real homes (the test ran on one machine);
+     - our own relay (`iroh-relay` on a server we run) for faster relayed transfers;
+     - guests bringing their own tracks (only the master adds tracks);
+     - a click-to-join link (the invite is pasted);
+     - telling friends when a new version is out.

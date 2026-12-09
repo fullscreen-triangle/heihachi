@@ -38,6 +38,7 @@ use crate::machtig::{self, SetProject};
 
 mod live;
 mod midi;
+mod p2p;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../web/dist"]
@@ -64,6 +65,8 @@ pub struct App {
     pub live_seq: tokio::sync::watch::Sender<u64>,
     /// MIDI out: the port, the map, and the thread that sends.
     pub midi: midi::MidiHandle,
+    /// The studio's internet endpoint (live sets between homes).
+    pub p2p: p2p::P2p,
 }
 
 // ── launch ─────────────────────────────────────────────────────────────
@@ -326,6 +329,7 @@ pub async fn launch(opts: LaunchOptions) -> anyhow::Result<()> {
         live: RwLock::new(None),
         live_seq: tokio::sync::watch::channel(0).0,
         midi: midi::MidiHandle::new(&home),
+        p2p: p2p::P2p::default(),
     });
 
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await {

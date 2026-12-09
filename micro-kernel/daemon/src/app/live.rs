@@ -19,14 +19,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
-use super::{broadcast, denied, err, ok, sets_root, last_set_file, App};
+use super::{broadcast, denied, err, ok, sets_root, last_set_file, p2p, App};
 use crate::machtig::live::{self as lv, Act, Clock, Entry, Peer, Record, Refusal, SharedTrack};
 use crate::machtig::{self, SetProject, SetTrack};
 
@@ -48,7 +48,8 @@ pub struct LiveState {
     pub record: Record,
     // host
     pub peers: Vec<Peer>,
-    pub addr: Option<SocketAddr>,
+    /// What invites name: the studio's id (over the internet) or an address.
+    pub addr: Option<String>,
     server: Option<tokio::task::JoinHandle<()>>,
     // guest
     pub master: Option<String>,
@@ -186,7 +187,7 @@ pub fn state_json(st: &LiveState) -> serde_json::Value {
         "set": st.set,
         "master_set": st.master_set,
         "me": st.me,
-        "addr": st.addr.map(|a| a.to_string()),
+        "addr": st.addr.clone(),
         "master": st.master,
         "peers": st.peers.iter().map(|p| serde_json::json!({ "name": p.name, "joined": p.joined, "revoked": p.revoked })).collect::<Vec<_>>(),
         "length": st.record.len(),
@@ -218,7 +219,8 @@ async fn live_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
 
 #[derive(Deserialize)]
 struct HostBody {
-    /// Address for the peer endpoint; the Tailscale address when absent.
+    /// An address for the peer endpoint (tailnet or loopback); when absent,
+    /// the set is shared over the internet by the studio's id.
     #[serde(default)]
     addr: Option<String>,
     #[serde(default)]
@@ -253,18 +255,21 @@ async fn live_host(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): 
     if app.live.read().await.is_some() {
         return err(StatusCode::CONFLICT, "a live set is already running here: end it first");
     }
-    let addr: SocketAddr = match body.addr.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+    let tcp: Option<SocketAddr> = match body.addr.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        Some("tailscale") => match tokio::task::spawn_blocking(tailscale_ip).await.ok().flatten() {
+            Some(ip) => Some(SocketAddr::new(ip, PEER_PORT)),
+            None => return err(StatusCode::CONFLICT, "Tailscale is not running here"),
+        },
         Some(a) => match a.parse::<SocketAddr>().or_else(|_| a.parse::<std::net::IpAddr>().map(|ip| SocketAddr::new(ip, PEER_PORT))) {
-            Ok(a) => a,
+            Ok(a) => Some(a),
             Err(_) => return err(StatusCode::UNPROCESSABLE_ENTITY, format!("{a:?} is not an address (100.x.y.z:7790)")),
         },
-        None => match tokio::task::spawn_blocking(tailscale_ip).await.ok().flatten() {
-            Some(ip) => SocketAddr::new(ip, PEER_PORT),
-            None => return err(StatusCode::CONFLICT, "Tailscale is not running here: start it (friends reach the set over your tailnet), or give an address"),
-        },
+        None => None,
     };
-    if !lv::peer_address_allowed(addr.ip()) {
-        return err(StatusCode::UNPROCESSABLE_ENTITY, format!("{} is not a Tailscale address: the set is shared only over your tailnet (100.64.0.0/10), never on an open port", addr.ip()));
+    if let Some(addr) = tcp {
+        if !lv::peer_address_allowed(addr.ip()) {
+            return err(StatusCode::UNPROCESSABLE_ENTITY, format!("{} is not a Tailscale or loopback address: leave the address empty to share the set over the internet, never on an open port", addr.ip()));
+        }
     }
     let (set, record) = {
         let guard = app.set.read().await;
@@ -287,16 +292,25 @@ async fn live_host(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): 
         r.push(&me, now, Act::Mix { text: source, at: None });
         (p.name.clone(), r)
     };
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => l,
-        Err(e) => return err(StatusCode::CONFLICT, format!("cannot listen on {addr}: {e}")),
+    let (addr, server, status) = match tcp {
+        Some(addr) => {
+            let listener = match tokio::net::TcpListener::bind(addr).await {
+                Ok(l) => l,
+                Err(e) => return err(StatusCode::CONFLICT, format!("cannot listen on {addr}: {e}")),
+            };
+            let addr = listener.local_addr().unwrap_or(addr);
+            let router = peer_router(Arc::clone(&app));
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            (addr.to_string(), Some(server), format!("hosting on {addr}"))
+        }
+        None => match p2p::online_id(&app, Duration::from_secs(15)).await {
+            Ok(id) => (id.to_string(), None, "hosting over the internet (friends join with an invite)".to_string()),
+            Err(e) => return err(StatusCode::BAD_GATEWAY, e),
+        },
     };
-    let addr = listener.local_addr().unwrap_or(addr);
     let peers: Vec<Peer> = std::fs::read(live_dir(&app, &set).join("peers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let router = peer_router(Arc::clone(&app));
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
     let me = record.entries[0].by.clone();
     let st = LiveState {
         role: Role::Host,
@@ -306,12 +320,12 @@ async fn live_host(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): 
         record,
         peers,
         addr: Some(addr),
-        server: Some(server),
+        server,
         master: None,
         token: None,
         offset_ms: 0,
         rtt_ms: 0,
-        status: format!("hosting on {addr}"),
+        status,
         tasks: Vec::new(),
     };
     save_record(&app, &st);
@@ -355,7 +369,7 @@ async fn live_invite(State(app): State<Arc<App>>, headers: HeaderMap, Json(body)
     let code = lv::secret();
     st.peers.push(Peer { name: name.clone(), invite: lv::digest(&code), token: None, joined: false, revoked: false });
     save_record(&app, st);
-    let text = lv::invite_text(&st.addr.map(|a| a.to_string()).unwrap_or_default(), &st.master_set, &code);
+    let text = lv::invite_text(st.addr.as_deref().unwrap_or_default(), &st.master_set, &code);
     broadcast(&app, serde_json::json!({ "kind": "live" }));
     Json(serde_json::json!({ "name": name, "invite": text })).into_response()
 }
@@ -520,20 +534,16 @@ async fn live_propose(State(app): State<Arc<App>>, headers: HeaderMap, Json(prop
         }
     }
     let (Some(master), Some(token)) = (master, token) else { return err(StatusCode::CONFLICT, "not joined") };
-    let client = reqwest::Client::new();
-    match client.post(format!("http://{master}/peer/propose")).bearer_auth(&token).timeout(Duration::from_secs(10)).json(&prop).send().await {
-        Ok(r) => {
-            let status = r.status();
-            let body: serde_json::Value = r.json().await.unwrap_or_default();
-            (StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), Json(body)).into_response()
-        }
+    let body = serde_json::to_value(&prop).unwrap_or_default();
+    match p2p::request_json(&app, &master, Method::POST, "/peer/propose", Some(&token), Some(&body), Duration::from_secs(15)).await {
+        Ok((status, body)) => (status, Json(body)).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("the master did not answer: {e}")),
     }
 }
 
 // ── the peer endpoint (Tailscale or loopback; invite, then token) ──────
 
-fn peer_router(app: Arc<App>) -> Router {
+pub(super) fn peer_router(app: Arc<App>) -> Router {
     Router::new()
         .route("/peer/join", post(peer_join))
         .route("/peer/clock", get(peer_clock))
@@ -658,6 +668,11 @@ struct GuestFile {
 }
 
 fn folder_for(master_set: &str, master: &str) -> String {
+    // a studio id is 64 letters: its first 8 tell studios apart
+    let master = match p2p::Master::parse(master) {
+        Ok(p2p::Master::P2p(id)) => id.to_string()[..8].to_string(),
+        _ => master.to_string(),
+    };
     let host: String = master.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let mut s = format!("{master_set}-from-{host}");
     s.truncate(64);
@@ -673,20 +688,18 @@ async fn live_join(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): 
         Ok(x) => x,
         Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
     };
-    let ip_ok = master.parse::<SocketAddr>().map(|a| lv::peer_address_allowed(a.ip())).unwrap_or(false);
-    if !ip_ok {
-        return err(StatusCode::UNPROCESSABLE_ENTITY, "the invite's address is not a Tailscale (or loopback) address");
+    if let Err(e) = p2p::Master::parse(&master) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, format!("the invite does not name a studio: {e}"));
     }
-    let client = reqwest::Client::new();
-    let resp = match client.post(format!("http://{master}/peer/join")).timeout(Duration::from_secs(10)).json(&serde_json::json!({ "set": master_set, "invite": code })).send().await {
+    let ask = serde_json::json!({ "set": master_set, "invite": code });
+    let (status, joined) = match p2p::request_json(&app, &master, Method::POST, "/peer/join", None, Some(&ask), Duration::from_secs(30)).await {
         Ok(r) => r,
-        Err(e) => return err(StatusCode::BAD_GATEWAY, format!("cannot reach the master at {master}: {e} (are you both on the tailnet?)")),
+        Err(e) => return err(StatusCode::BAD_GATEWAY, e),
     };
-    if !resp.status().is_success() {
-        let msg = resp.json::<serde_json::Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "the master refused".into());
+    if !status.is_success() {
+        let msg = joined["error"].as_str().map(str::to_string).unwrap_or_else(|| "the master refused".into());
         return err(StatusCode::FORBIDDEN, msg);
     }
-    let joined: serde_json::Value = resp.json().await.unwrap_or_default();
     let Some(token) = joined["token"].as_str().map(str::to_string) else { return err(StatusCode::BAD_GATEWAY, "the master answered without a token") };
     let me = body.name.filter(|n| !n.trim().is_empty()).or_else(|| joined["name"].as_str().map(str::to_string)).unwrap_or_else(|| "guest".into());
     let folder = folder_for(&master_set, &master);
@@ -714,7 +727,7 @@ async fn live_join(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): 
         token: Some(token),
         offset_ms: 0,
         rtt_ms: 0,
-        status: format!("joined {master}; fetching the set"),
+        status: "joined; fetching the set".to_string(),
         tasks: Vec::new(),
     };
     *app.live.write().await = Some(st);
@@ -751,12 +764,10 @@ fn guest_link(st: &LiveState) -> Option<(String, String)> {
 /// quickest one counts.
 async fn sync_clock(app: &Arc<App>) {
     let Some((master, token)) = app.live.read().await.as_ref().and_then(guest_link) else { return };
-    let client = reqwest::Client::new();
     let mut samples = Vec::new();
     for _ in 0..5 {
         let sent = lv::now_ms();
-        let Ok(r) = client.get(format!("http://{master}/peer/clock")).bearer_auth(&token).timeout(Duration::from_secs(3)).send().await else { continue };
-        let Ok(v) = r.json::<serde_json::Value>().await else { continue };
+        let Ok((_, v)) = p2p::request_json(app, &master, Method::GET, "/peer/clock", Some(&token), None, Duration::from_secs(5)).await else { continue };
         let got = lv::now_ms();
         if let Some(ms) = v["ms"].as_i64() {
             samples.push((sent, ms, got));
@@ -783,14 +794,13 @@ fn set_status(app: &Arc<App>, msg: String) {
 /// Follow the master's record: long-poll for entries, fetch the tracks they
 /// name, write the set here.
 async fn follow(app: Arc<App>) {
-    let client = reqwest::Client::new();
     loop {
         let Some((master, token, since)) = app.live.read().await.as_ref().and_then(|st| guest_link(st).map(|(m, t)| (m, t, st.record.len()))) else { return };
-        let resp = client.get(format!("http://{master}/peer/record?since={since}&wait=20")).bearer_auth(&token).timeout(Duration::from_secs(35)).send().await;
+        let resp = p2p::request_json(&app, &master, Method::GET, &format!("/peer/record?since={since}&wait=20"), Some(&token), None, Duration::from_secs(35)).await;
         let body: serde_json::Value = match resp {
-            Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
-            Ok(r) => {
-                set_status(&app, format!("the master answered {}: retrying", r.status()));
+            Ok((s, v)) if s.is_success() => v,
+            Ok((s, _)) => {
+                set_status(&app, format!("the master answered {s}: retrying"));
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
             }
@@ -804,7 +814,7 @@ async fn follow(app: Arc<App>) {
         if entries.is_empty() {
             continue;
         }
-        if let Err(e) = apply(&app, &client, &master, &token, &entries).await {
+        if let Err(e) = apply(&app, &master, &token, &entries).await {
             set_status(&app, e);
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
@@ -812,7 +822,7 @@ async fn follow(app: Arc<App>) {
 }
 
 /// Take entries from the master into this studio's copy of the set.
-async fn apply(app: &Arc<App>, client: &reqwest::Client, master: &str, token: &str, entries: &[Entry]) -> Result<(), String> {
+async fn apply(app: &Arc<App>, master: &str, token: &str, entries: &[Entry]) -> Result<(), String> {
     let (folder, mut record) = {
         let guard = app.live.read().await;
         let st = guard.as_ref().ok_or("the live set ended")?;
@@ -834,24 +844,26 @@ async fn apply(app: &Arc<App>, client: &reqwest::Client, master: &str, token: &s
             if have.as_deref() == Some(t.hash.as_str()) {
                 continue;
             }
-            set_status(app, format!("fetching {} ({}/{total}, {:.1} MB)", t.file_name, i + 1, t.bytes as f64 / 1e6));
-            let bytes = client
-                .get(format!("http://{master}/peer/track/{}", t.hash))
-                .bearer_auth(token)
-                .timeout(Duration::from_secs(600))
-                .send()
-                .await
-                .map_err(|e| format!("fetching {}: {e}", t.file_name))?
-                .error_for_status()
-                .map_err(|e| format!("fetching {}: {e}", t.file_name))?
-                .bytes()
-                .await
-                .map_err(|e| format!("fetching {}: {e}", t.file_name))?;
-            let got = format!("{:x}", sha2::Sha256::digest(&bytes));
+            let mb = t.bytes as f64 / 1e6;
+            set_status(app, format!("fetching {} ({}/{total}, {mb:.1} MB)", t.file_name, i + 1));
+            let part = path.with_extension("part");
+            let started = std::time::Instant::now();
+            let mut last = std::time::Instant::now();
+            let name = t.file_name.clone();
+            let got = p2p::download(app, master, &format!("/peer/track/{}", t.hash), token, &part, Duration::from_secs(60), |n| {
+                if last.elapsed() >= Duration::from_secs(1) {
+                    last = std::time::Instant::now();
+                    let rate = n as f64 / started.elapsed().as_secs_f64().max(0.001) / 1e6;
+                    set_status(app, format!("fetching {name} ({}/{total}): {:.1} of {mb:.1} MB, {rate:.2} MB/s", i + 1, n as f64 / 1e6));
+                }
+            })
+            .await
+            .map_err(|e| format!("fetching {}: {e}: retrying", t.file_name))?;
             if got != t.hash {
+                let _ = std::fs::remove_file(&part);
                 return Err(format!("{} arrived damaged (its hash differs): retrying", t.file_name));
             }
-            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+            std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
         }
     }
     // files, program, tracks
@@ -889,7 +901,7 @@ async fn apply(app: &Arc<App>, client: &reqwest::Client, master: &str, token: &s
         let mut guard = app.live.write().await;
         let st = guard.as_mut().ok_or("the live set ended")?;
         st.record = record;
-        st.status = format!("following {master}: {len} entries");
+        st.status = format!("following the master: {len} entries");
         save_record(app, st);
     }
     // the open set is the followed one, its decoded tracks kept
@@ -929,7 +941,7 @@ pub async fn resume(app: Arc<App>) {
         token: Some(gf.token),
         offset_ms: 0,
         rtt_ms: 0,
-        status: format!("rejoining {}", gf.master),
+        status: "rejoining the master".to_string(),
         tasks: Vec::new(),
     };
     *app.live.write().await = Some(st);

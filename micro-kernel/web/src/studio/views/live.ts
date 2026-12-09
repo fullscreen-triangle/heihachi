@@ -1,5 +1,5 @@
 /**
- * Live sets across studios (machtig): host the open set on your tailnet,
+ * Live sets across studios (machtig): host the open set over the internet,
  * invite friends, or join a friend's set with their invite. What travels is
  * mix text; every studio renders the same mix locally from the same record,
  * a few bars at a time, on the master's clock.
@@ -306,14 +306,13 @@ export class LivePanel {
     clear(this.el);
     const s = this.session;
     if (!s) {
-      const addr = el('input', { class: 'live-in', placeholder: 'address (your Tailscale address if empty)', spellcheck: 'false' }) as HTMLInputElement;
-      const name = el('input', { class: 'live-in short', placeholder: 'your name', spellcheck: 'false' }) as HTMLInputElement;
-      const invite = el('input', { class: 'live-in', placeholder: 'paste an invite: machtig://…', spellcheck: 'false' }) as HTMLInputElement;
+      const name = el('input', { class: 'live-in short', placeholder: 'your name', spellcheck: 'false', value: localStorage.getItem('heihachi.live.name') ?? '' }) as HTMLInputElement;
+      name.addEventListener('change', () => localStorage.setItem('heihachi.live.name', name.value.trim()));
+      const invite = el('input', { class: 'live-in', placeholder: 'paste the invite a friend sent you: machtig://…', spellcheck: 'false' }) as HTMLInputElement;
       this.el.append(
         el('span', { class: 'live-title' }, ['Live']),
         name,
-        button('Host this set', () => void this.call('/api/app/live/host', { addr: addr.value.trim() || null, name: name.value.trim() || null }), { cls: 'btn small', title: 'Share the open set with friends on your tailnet: they join with an invite and propose changes; you accept them in one order' }),
-        addr,
+        button('Host this set', () => void this.call('/api/app/live/host', { name: name.value.trim() || null }), { cls: 'btn small', title: 'Mix this set together with friends over the internet: invite them, they join from their own studio and propose changes; you accept them in one order' }),
         el('span', { class: 'sep' }),
         invite,
         button('Join', () => void this.call('/api/app/live/join', { invite: invite.value.trim(), name: name.value.trim() || null }), { cls: 'btn small', title: "Join a friend's set: their tracks are fetched, and the set plays here on their clock" }),
@@ -326,7 +325,7 @@ export class LivePanel {
       const fromBar = el('input', { class: 'set-bar', type: 'number', min: '1', value: String(Math.max(1, Math.floor(s.clock.bar))) }) as HTMLInputElement;
       row.append(
         el('span', { class: 'live-title on' }, ['● Live']),
-        el('span', {}, [`hosting ${s.master_set} on ${s.addr}`]),
+        el('span', { title: s.addr ?? '' }, [`hosting ${s.master_set}${s.addr && /[.:]/.test(s.addr) ? ` on ${s.addr}` : ' over the internet'}`]),
         button('Invite…', () => void this.invite(), { cls: 'btn small', title: 'Make an invite for one friend (revocable)' }),
         ...s.peers.map((p) =>
           el('span', { class: `live-peer${p.revoked ? ' revoked' : p.joined ? ' joined' : ''}`, title: p.revoked ? 'revoked' : p.joined ? 'joined' : 'invited, not joined yet' }, [
@@ -344,7 +343,7 @@ export class LivePanel {
     } else {
       row.append(
         el('span', { class: 'live-title on' }, ['● Live']),
-        el('span', {}, [`following ${s.master_set} at ${s.master}`]),
+        el('span', { title: s.master ?? '' }, [`following ${s.master_set}${s.master && /[.:]/.test(s.master) ? ` at ${s.master}` : ` from a friend's studio`}`]),
         el('span', { class: 'set-hint', title: 'clock offset to the master, and the round trip it was measured over' }, [`clock ±${Math.ceil(s.rtt_ms / 2)} ms`]),
         el('span', { class: 'set-hint' }, [s.status]),
         el('span', { class: 'grow' }),
@@ -385,7 +384,7 @@ export class LivePanel {
     clear(this.inviteOut);
     const box = el('input', { class: 'live-in wide', readonly: 'true', value: r.invite }) as HTMLInputElement;
     this.inviteOut.append(
-      el('span', {}, [`Invite for ${name} (send it privately; it works once they join, until you revoke it): `]),
+      el('span', {}, [`Invite for ${name}. Send it to them privately (a chat message is fine); they paste it into Join in their studio. It lets in only them, until you revoke it: `]),
       box,
       button('Copy', () => {
         box.select();
