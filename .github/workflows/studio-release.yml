@@ -17,6 +17,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      SPECTACULAR: ${{ github.workspace }}/spectacular
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,6 +33,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: micro-kernel/daemon
+      # the studio's charts are spectacular's views (a sibling repository):
+      # its source at a known commit, with its WebAssembly crossfilter built
+      - uses: actions/checkout@v4
+        with:
+          repository: fullscreen-triangle/spectacular
+          ref: fe7ff38b11e819fafb0e121160f6cb392571d752
+          path: spectacular
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - name: Build spectacular's crossfilter
+        shell: bash
+        working-directory: spectacular
+        run: |
+          npm run build:wasm
+          npm ci --ignore-scripts
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -47,6 +65,8 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    env:
+      SPECTACULAR: ${{ github.workspace }}/spectacular
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,6 +80,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: micro-kernel/daemon
+      # the studio's charts are spectacular's views (a sibling repository):
+      # its source at a known commit, with its WebAssembly crossfilter built
+      - uses: actions/checkout@v4
+        with:
+          repository: fullscreen-triangle/spectacular
+          ref: fe7ff38b11e819fafb0e121160f6cb392571d752
+          path: spectacular
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - name: Build spectacular's crossfilter
+        shell: bash
+        working-directory: spectacular
+        run: |
+          npm run build:wasm
+          npm ci --ignore-scripts
       - name: Build the web app
         working-directory: micro-kernel/web
         run: |
