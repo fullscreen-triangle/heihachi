@@ -1,0 +1,266 @@
+id: urn:x-tsuchi:schema
+name: tsuchi
+title: tsuchi — imprints of the recording chain in audio
+version: 0.1.0
+license: MIT
+description: >-
+  A report on one audio recording, or the audio of a video. Each finding is an
+  observation of one signature class (an imprint a physical cause leaves on a
+  recording) by one system, with the parts of the recording chain it depends on.
+  Findings that share a chain part are not independent witnesses of each other. The
+  signature classes form a hierarchy under sosa:ObservableProperty; a new class is
+  added as a subclass of the nearest class whose cause and chain it shares, and
+  inherits that class's chain parts and the processing that mimics its absence.
+  Adapted from the geocoding schema of geodcat-ap-plus-consumer (schema/geocode.yaml):
+  bands, basis, outcomes that say why a system has no value, and the grid emitter.
+
+prefixes:
+  linkml: https://w3id.org/linkml/
+  tsuchi: urn:x-tsuchi:vocab#
+  sosa: http://www.w3.org/ns/sosa/
+  ssn: http://www.w3.org/ns/ssn/
+  prov: http://www.w3.org/ns/prov#
+  dct: http://purl.org/dc/terms/
+  dcat: http://www.w3.org/ns/dcat#
+  locn: http://www.w3.org/ns/locn#
+  gdc: urn:x-gdc:vocab#
+
+default_prefix: tsuchi
+default_range: string
+
+imports:
+  - linkml:types
+
+classes:
+
+  Report:
+    tree_root: true
+    class_uri: tsuchi:Report
+    mappings:
+      - prov:Entity
+    slots: [engine, recording, findings, areas, claim, elements, scope]
+
+  Recording:
+    class_uri: tsuchi:Recording
+    mappings:
+      - sosa:FeatureOfInterest
+      - gdc:AudiovisualRecording
+    slots: [name, sha256, rate_hz, channels, duration_s, codec]
+
+  Finding:
+    class_uri: tsuchi:Finding
+    mappings:
+      - sosa:Observation
+    description: >-
+      One system's observation of one signature class. Only `reading` outcomes carry
+      measures; the others say why there is none.
+    slots: [signature, lineage, system, outcome, reading, measures, chain, depth, detail, also_from]
+
+  Measure:
+    class_uri: tsuchi:Measure
+    mappings:
+      - sosa:Result
+    slots: [name, band, unit, basis]
+
+  Band:
+    class_uri: tsuchi:Band
+    mappings:
+      - gdc:Band
+    description: A closed interval at the declared coverage. Never collapsed to a point.
+    slots: [lower, upper]
+
+  Area:
+    class_uri: dct:Location
+    description: An area whose grid runs at the hum's nominal frequency.
+    slots: [name, nominal_hz, basis]
+
+  ClaimCheck:
+    class_uri: tsuchi:ClaimCheck
+    mappings:
+      - gdc:Verdict
+    description: >-
+      The hum's grid against the area the recording is claimed to come from.
+      `consistent` is not an attestation.
+    slots: [area, claim_status, detail]
+
+  Element:
+    class_uri: tsuchi:Element
+    description: >-
+      A recorded-world element the audio lacks or carries incoherently: what a
+      microphone recording through a converter holds, and why.
+    slots: [signature, reading, recorded_world, cause, observed]
+
+  # ── signature classes (src/signatures.rs) ─────────────────────────────────────────
+
+  Imprint:
+    class_uri: tsuchi:Imprint
+    mappings:
+      - sosa:ObservableProperty
+    description: A trace of the chain that made a recording, or of the place it was made in.
+  ChainImprint:
+    is_a: Imprint
+    class_uri: tsuchi:ChainImprint
+  NoiseFloor:
+    is_a: ChainImprint
+    class_uri: tsuchi:NoiseFloor
+  Bandwidth:
+    is_a: ChainImprint
+    class_uri: tsuchi:Bandwidth
+  EnvironmentImprint:
+    is_a: Imprint
+    class_uri: tsuchi:EnvironmentImprint
+  PeriodicTonal:
+    is_a: EnvironmentImprint
+    class_uri: tsuchi:PeriodicTonal
+  MainsHum:
+    is_a: PeriodicTonal
+    class_uri: tsuchi:MainsHum
+    exact_mappings:
+      - gdc:enf_hum
+  BladePassing:
+    is_a: PeriodicTonal
+    class_uri: tsuchi:BladePassing
+  TonalDoppler:
+    is_a: BladePassing
+    class_uri: tsuchi:TonalDoppler
+    exact_mappings:
+      - gdc:tonal_doppler
+  SpatialField:
+    is_a: EnvironmentImprint
+    class_uri: tsuchi:SpatialField
+  Reverberation:
+    is_a: EnvironmentImprint
+    class_uri: tsuchi:Reverberation
+  PropagatedImpulse:
+    is_a: EnvironmentImprint
+    class_uri: tsuchi:PropagatedImpulse
+  KnownRecordingContent:
+    is_a: EnvironmentImprint
+    class_uri: tsuchi:KnownRecordingContent
+  EnfFlicker:
+    is_a: EnvironmentImprint
+    class_uri: tsuchi:EnfFlicker
+    exact_mappings:
+      - gdc:enf_flicker
+
+slots:
+  engine: {}
+  recording:
+    range: Recording
+    inlined: true
+    required: true
+  findings:
+    range: Finding
+    multivalued: true
+    inlined_as_list: true
+  areas:
+    range: Area
+    multivalued: true
+    inlined_as_list: true
+  claim:
+    range: ClaimCheck
+    inlined: true
+  elements:
+    range: Element
+    multivalued: true
+    inlined_as_list: true
+  scope: {}
+  name:
+    slot_uri: dct:title
+  sha256:
+    pattern: "^[0-9a-f]{64}$"
+  rate_hz:
+    range: float
+  channels:
+    range: integer
+    minimum_value: 1
+  duration_s:
+    range: float
+    minimum_value: 0
+  codec: {}
+  signature:
+    description: Identifier of a signature class (snake_case of the class name).
+    slot_uri: sosa:observedProperty
+    required: true
+  lineage:
+    multivalued: true
+    description: Ancestor classes, nearest first.
+  system:
+    slot_uri: sosa:usedProcedure
+    required: true
+  outcome:
+    range: Outcome
+    required: true
+  reading:
+    range: Reading
+    required: true
+  measures:
+    range: Measure
+    multivalued: true
+    inlined_as_list: true
+    slot_uri: sosa:hasResult
+  chain:
+    range: ChainPart
+    multivalued: true
+  depth:
+    range: integer
+    minimum_value: 0
+  detail: {}
+  also_from:
+    multivalued: true
+    description: Processing that produces the same reading, for `absent` and `incoherent`.
+  band:
+    range: Band
+    inlined: true
+    required: true
+  unit: {}
+  basis:
+    range: Basis
+  lower:
+    range: float
+    required: true
+  upper:
+    range: float
+    required: true
+  nominal_hz:
+    range: float
+  area: {}
+  claim_status:
+    range: ClaimStatus
+    required: true
+  recorded_world: {}
+  cause: {}
+  observed: {}
+
+enums:
+  Outcome:
+    permissible_values:
+      reading:
+      no_signal:
+      precondition_unmet:
+      below_resolution:
+  Reading:
+    permissible_values:
+      present:
+        description: The imprint is there and behaves as its physical cause does.
+      absent:
+      incoherent:
+        description: The imprint is there but does not behave as its physical cause does.
+      open:
+  ChainPart:
+    permissible_values:
+      microphone:
+      converter:
+      processing:
+      room:
+      mains_supply:
+  Basis:
+    permissible_values:
+      stated:
+      supplied:
+      derived:
+  ClaimStatus:
+    permissible_values:
+      consistent:
+      contradicted:
+      undecided:
