@@ -6,8 +6,13 @@
  * first). The pad loops that span of the track, with the rest of the song
  * under it, and the touch surface drives one effect program: touch to engage
  * it, move to change X and Y, let go to release it (Hold latches it).
- * "Grab touchpad" takes the whole touchpad as the surface (pointer lock):
- * moving a finger moves the point and engages the effect; Esc lets go.
+ * "Grab touchpad" takes the whole touchpad as the surface (pointer lock, so
+ * the finger no longer moves the cursor or clicks the page; Esc lets go).
+ * With a precision touchpad the kernel reads where the finger is (absolute:
+ * the touchpad's corners are the pad's corners); a finger down engages the
+ * effect, lifting releases it, and when the playing finger lifts while
+ * another is down, that one takes over. Without one (a mouse, or no reader
+ * for this system) the point follows the pointer's movement instead.
  *
  * Rec records one pass of the loop: every move, touch and program change,
  * where in the loop it happened. The take then plays itself back. Print
@@ -71,6 +76,13 @@ export class PadTab implements Tab {
   private pressed = false;
   private grabbed = false;
   private idle = 0;
+  /** The kernel's touchpad stream while grabbed, when it has one. */
+  private touchpad: EventSource | null = null;
+  /** Grabbed with absolute contacts from the kernel (else relative). */
+  private absolute = false;
+  private touchpadName = '';
+  /** The contact that is playing the pad. */
+  private finger: number | null = null;
   private trail: { x: number; y: number; at: number }[] = [];
 
   private ctx: AudioContext | null = null;
@@ -132,7 +144,7 @@ export class PadTab implements Tab {
       this.takeInfo,
       el('div', { class: 'pad-row' }, [this.printBtn, button('Undo last print', () => void this.undo(), { cls: 'btn small', title: 'Put the track back as it was before the last print' })]),
       el('div', { class: 'muted small pad-help' }, [
-        'Touch and drag on the pad (tap-and-drag on the touchpad), or Grab the touchpad. ',
+        'Touch and drag on the pad, or Grab the touchpad: then the touchpad is the pad, corner for corner, and a finger plays it. ',
         'Keys while the pad has focus: 1–0 programs, Space loop, H hold, R rec. ',
         'The pad plays the track before its inserts and fader; a print replaces that audio, and the inserts still apply.',
       ]),
@@ -411,12 +423,14 @@ export class PadTab implements Tab {
     // grabbed: the touchpad's relative motion moves the point
     document.addEventListener('pointerlockchange', () => {
       this.grabbed = document.pointerLockElement === c;
+      if (this.grabbed) this.openTouchpad();
+      else this.closeTouchpad();
       if (!this.grabbed && !this.hold) this.move({ touch: 0 });
       this.drawButtons();
       this.draw();
     });
     c.addEventListener('mousemove', (e) => {
-      if (!this.grabbed) return;
+      if (!this.grabbed || this.absolute) return;
       const span = Math.max(240, c.clientWidth * 1.4);
       this.move({
         x: Math.min(1, Math.max(0, this.live.x + e.movementX / span)),
@@ -428,18 +442,72 @@ export class PadTab implements Tab {
         if (this.grabbed && !this.hold && !this.pressed) this.move({ touch: 0 });
       }, 220);
     });
+    // two fingers on a grabbed touchpad scroll nothing
+    c.addEventListener('wheel', (e) => this.grabbed && e.preventDefault(), { passive: false });
     c.addEventListener('mousedown', () => {
-      if (this.grabbed) {
+      if (this.grabbed && !this.absolute) {
         this.pressed = true;
         this.move({ touch: 1 });
       }
     });
     c.addEventListener('mouseup', () => {
-      if (this.grabbed) {
+      if (this.grabbed && !this.absolute) {
         this.pressed = false;
         if (!this.hold) this.move({ touch: 0 });
       }
     });
+  }
+
+  /** Listen to the kernel's touchpad; fall back to relative if it has none. */
+  private openTouchpad() {
+    this.closeTouchpad();
+    const es = new EventSource(`/api/app/touchpad?t=${encodeURIComponent(this.store.api.token)}`);
+    this.touchpad = es;
+    es.addEventListener('info', (e) => {
+      const info = JSON.parse((e as MessageEvent).data) as { device?: string; size_mm?: [number, number] };
+      this.absolute = true;
+      this.touchpadName = info.device ?? 'touchpad';
+      const size = info.size_mm ? ` (${info.size_mm[0].toFixed(0)} × ${info.size_mm[1].toFixed(0)} mm)` : '';
+      this.say(`${this.touchpadName}${size} is the pad: a finger down plays, lifting releases. Esc lets go.`);
+      this.draw();
+    });
+    es.addEventListener('frame', (e) => {
+      const f = JSON.parse((e as MessageEvent).data) as { contacts: { id: number; x: number; y: number }[] };
+      this.onContacts(f.contacts);
+    });
+    es.onerror = () => {
+      // no reader (no precision touchpad, or not this system): relative
+      if (!this.absolute) {
+        es.close();
+        if (this.touchpad === es) this.touchpad = null;
+        this.say('no precision touchpad to read: the pad follows the pointer (move to play, Esc lets go)');
+        this.draw();
+      }
+    };
+  }
+
+  private closeTouchpad() {
+    this.touchpad?.close();
+    this.touchpad = null;
+    this.absolute = false;
+    this.finger = null;
+  }
+
+  /** A touchpad frame: the playing finger moves the pad; none lifts it. */
+  private onContacts(contacts: { id: number; x: number; y: number }[]) {
+    if (!this.grabbed || !this.absolute) return;
+    let c = contacts.find((k) => k.id === this.finger);
+    if (!c && contacts.length) {
+      // a new gesture: the first finger down, or the one still down
+      c = contacts[0];
+      this.finger = c.id;
+    }
+    if (c) {
+      this.move({ x: Math.min(1, Math.max(0, c.x)), y: Math.min(1, Math.max(0, 1 - c.y)), touch: 1 });
+    } else {
+      this.finger = null;
+      if (!this.hold) this.move({ touch: 0 });
+    }
   }
 
   private grab() {
@@ -748,7 +816,7 @@ export class PadTab implements Tab {
     g.fillText(`↔ ${p?.x}   ↕ ${p?.y}`, 10, 36);
     if (this.grabbed) {
       g.fillStyle = '#8fd0ff';
-      g.fillText('touchpad grabbed · Esc lets go', 10, size - 26);
+      g.fillText(this.absolute ? `${this.touchpadName}: absolute · Esc lets go` : 'pointer (relative) · Esc lets go', 10, size - 26);
     }
     if (this.srcNode && this.loopLen) {
       const f = (((this.nowAbs() % this.loopLen) + this.loopLen) % this.loopLen) / this.loopLen;
@@ -781,6 +849,7 @@ export class PadTab implements Tab {
   }
 
   dispose(): void {
+    this.closeTouchpad();
     this.stop();
     void this.ctx?.close();
     this.unsubs.forEach((u) => u());

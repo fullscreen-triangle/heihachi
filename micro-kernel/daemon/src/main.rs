@@ -107,6 +107,12 @@ enum Command {
         #[arg(long)]
         resolve: Option<String>,
     },
+    /// Show the precision touchpads the pad can read; with --watch, print
+    /// the fingers on it for that many seconds.
+    Touchpad {
+        #[arg(long)]
+        watch: Option<u64>,
+    },
     /// Suggest the hits (kick, snare, hat) in an audio file.
     Hits {
         file: PathBuf,
@@ -172,6 +178,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Observe { render } => observe(render),
         Command::Arrange { project, dry_run } => arrange(project, dry_run),
         Command::Tags { project, resolve } => tags(project, resolve),
+        Command::Touchpad { watch } => touchpad(watch).await,
         Command::Plan { project, file, out, check } => plan(project, file, out, check),
         Command::Hits { file, from, to } => {
             use heihachi_daemon::daw::examples;
@@ -226,6 +233,32 @@ fn plan(dir: PathBuf, file: PathBuf, out: Option<PathBuf>, check_only: bool) -> 
             v("spectrum.centroid")
         );
     }
+    Ok(())
+}
+
+async fn touchpad(watch: Option<u64>) -> anyhow::Result<()> {
+    use heihachi_daemon::touchpad;
+    print!("{}", touchpad::describe());
+    let info = touchpad::info();
+    println!("{}", serde_json::to_string(&info)?);
+    let Some(secs) = watch else { return Ok(()) };
+    let mut sub = touchpad::subscribe().map_err(anyhow::Error::msg)?;
+    println!("watching for {secs} s: put fingers on the touchpad");
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut frames = 0usize;
+    loop {
+        match tokio::time::timeout_at(until, sub.frames.recv()).await {
+            Err(_) => break,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(_)) => break,
+            Ok(Ok(f)) => {
+                frames += 1;
+                let shown: Vec<String> = f.contacts.iter().map(|c| format!("#{} {:.3},{:.3}", c.id, c.x, c.y)).collect();
+                println!("{}", if shown.is_empty() { "(lifted)".to_string() } else { shown.join("  ") });
+            }
+        }
+    }
+    println!("{frames} frames");
     Ok(())
 }
 

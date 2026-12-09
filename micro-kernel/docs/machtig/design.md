@@ -210,6 +210,24 @@ contribute changes to the live set from where they are.
    Targets are not measured after a render yet.
 4. Trackpad: the kernel's touchpad reader (Windows first, then macOS), pad mode with
    pointer lock, the relative fallback.
+   **Windows done 2026-12-09**: `daemon/src/touchpad/` registers for the Precision
+   Touchpad (digitizer page 0x0D, usage 0x05) with Raw Input on a message-only window,
+   in background mode so it reads while the studio window does not have focus. It
+   parses reports with the device's own HID descriptor (`HidP_*`). A contact is a link
+   collection with X, Y and tip. Frames are assembled across hybrid-mode reports, and
+   contacts the device marks as not confident (a palm) are dropped. The reader runs
+   only while someone listens: one second after the last subscriber leaves, it
+   unregisters and its thread ends. The page gets the contacts from
+   `/api/app/touchpad` (SSE, token-paired, loopback). Grab touchpad takes pointer
+   lock and opens the stream. The playing finger is the pad; when it lifts, the next
+   finger takes over, and only when the last one lifts is `touch` 0. With no reader
+   (other platforms, or no precision touchpad) the pad stays relative and says so.
+   `heihachi touchpad [--watch N]` shows the device and its frames. Measured on
+   this machine: Synaptics, 5 contacts, X 0..1936, Y 0..1057, 96.8 × 52.8 mm; 210
+   frames in 3 s. In a browser test with scripted contacts, X and Y
+   land in the take as cutoff and q exactly (e.g. x 0.2 → 135.738 Hz). Not yet: the
+   macOS reader; the second finger as its own gesture (it only takes over); Windows
+   still takes three- and four-finger gestures for itself.
 5. machtig: set project, track analysis (beats, key, markers), the `.mix` language and
    checker, the deck mixer render, the arrange view for a set, prompt → `.mix`.
 6. Distributed sets: the peer endpoint and invites, the master's record, set clock,

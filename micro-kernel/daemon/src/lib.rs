@@ -15,3 +15,4 @@ pub mod lang;
 pub mod persist;
 pub mod server;
 pub mod studio;
+pub mod touchpad;

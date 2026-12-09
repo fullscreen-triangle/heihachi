@@ -376,6 +376,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/app/pad/print", post(pad_print).layer(axum::extract::DefaultBodyLimit::max(256 << 20)))
         .route("/api/app/pad/undo", post(pad_undo))
         .route("/api/app/pad/history", get(pad_history))
+        .route("/api/app/touchpad", get(touchpad_stream))
+        .route("/api/app/touchpad/info", get(touchpad_info))
         .route("/api/app/pad/take", post(pad_take).layer(axum::extract::DefaultBodyLimit::max(32 << 20)))
         .route("/api/app/sangoma/print", post(sangoma_print))
         .route("/api/app/browse", get(browse))
@@ -2435,6 +2437,44 @@ async fn pad_history(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
     guard!(app, headers);
     let Some((_, dir)) = project_dir(&app).await else { return err(StatusCode::CONFLICT, "no project open") };
     Json(crate::daw::pad::history(&dir)).into_response()
+}
+
+/// Which touchpad the kernel can read, without reading it.
+async fn touchpad_info(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    if !ok(&app, &headers, q.t.as_deref()) {
+        return denied();
+    }
+    Json(tokio::task::block_in_place(crate::touchpad::info)).into_response()
+}
+
+/// The fingers on the touchpad while the pad listens: an `info` event, then
+/// one `frame` event per touchpad frame. Reading stops a second after the
+/// last listener goes. The token may ride in the query (EventSource sends
+/// no headers).
+async fn touchpad_stream(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    if !ok(&app, &headers, q.t.as_deref()) {
+        return denied();
+    }
+    let sub = match tokio::task::block_in_place(crate::touchpad::subscribe) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::SERVICE_UNAVAILABLE, e),
+    };
+    let info = serde_json::to_string(&sub.info).unwrap_or_default();
+    let head = futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(Event::default().event("info").data(info)) });
+    let rest = futures_util::stream::unfold(sub.frames, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(f) => {
+                    let data = serde_json::to_string(&f).unwrap_or_default();
+                    return Some((Ok::<_, std::convert::Infallible>(Event::default().event("frame").data(data)), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    });
+    use futures_util::StreamExt;
+    Sse::new(head.chain(rest)).keep_alive(KeepAlive::default()).into_response()
 }
 
 #[derive(Deserialize)]

@@ -66,3 +66,7 @@ symphonia = { version = "0.5", features = ["mp3", "flac", "wav", "pcm", "vorbis"
 [profile.release]
 opt-level = 3
 lto = true
+
+[target.'cfg(windows)'.dependencies]
+# the touchpad reader: Raw Input and the HID parser
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging", "Win32_Devices_HumanInterfaceDevice", "Win32_System_LibraryLoader"] }
