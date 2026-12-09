@@ -1,0 +1,93 @@
+# Heihachi Studio installers for Windows and macOS.
+#
+# Run it by hand (Actions → studio installers → Run workflow) to get the two
+# installers as downloadable artifacts, or push a tag `studio-v<version>` to
+# also attach them to a DRAFT release (nothing is public until the draft is
+# published by hand).
+name: studio installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["studio-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: micro-kernel/web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: micro-kernel/daemon
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build the installer
+        shell: pwsh
+        working-directory: micro-kernel
+        run: ./packaging/build-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heihachi-studio-windows
+          path: micro-kernel/dist/HeihachiStudio-*-windows-setup.exe
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: micro-kernel/web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: micro-kernel/daemon
+      - name: Build the web app
+        working-directory: micro-kernel/web
+        run: |
+          npm ci
+          npx vite build
+      - name: Build the app and the disk image
+        working-directory: micro-kernel
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' daemon/Cargo.toml | head -1)
+          bash packaging/macos/build-app.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heihachi-studio-macos
+          path: micro-kernel/dist/HeihachiStudio-*-macos.dmg
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/studio-v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: Heihachi Studio ${{ github.ref_name }}
+          files: out/*
+          body: |
+            **Windows:** run `HeihachiStudio-…-windows-setup.exe`. Windows may say it protected your PC (the installer is not signed): choose *More info → Run anyway*.
+            **macOS:** open the `.dmg` and drag Heihachi Studio to Applications, then open it. It is not signed by Apple, so the first time macOS refuses: open *System Settings → Privacy & Security*, scroll down and click *Open Anyway* next to Heihachi Studio.
+            The studio opens in your browser. Add an OpenAI or DeepSeek key under Settings (the key icon).
