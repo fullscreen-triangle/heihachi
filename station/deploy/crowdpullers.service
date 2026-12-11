@@ -1,0 +1,20 @@
+[Unit]
+Description=Pretoria Crowd Pullers station (page, tracklist, messages)
+After=network.target icecast2.service
+
+[Service]
+User=crowdpullers
+Group=crowdpullers
+EnvironmentFile=/var/lib/crowdpullers/env
+Environment=STATION_STATE=/var/lib/crowdpullers
+ExecStart=/usr/bin/python3 /srv/crowdpullers/app.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/crowdpullers
+
+[Install]
+WantedBy=multi-user.target

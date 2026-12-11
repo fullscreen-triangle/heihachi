@@ -1,0 +1,25 @@
+# Pretoria Crowd Pullers: what the listener page shows.
+# Slots are possibilities, not promises: a show is on air only while its host is.
+# Add `time = "21:00"` to a slot to show when it usually starts (in `timezone`).
+
+name = "Pretoria Crowd Pullers"
+timezone = "Europe/Berlin"
+about = "Friends talking over music they love, on air only when we are. Nothing is recorded: when a show ends, it is gone. The tracklist stays, so the artists are known."
+
+[[slots]]
+day = "friday"
+show = "New music"
+host = "from Geneva"
+about = "New music he has been listening to and likes, played with comments and effects. Sometimes alone. Some years, twice."
+
+[[slots]]
+day = "saturday"
+show = "Man's Folly"
+host = "Kundai"
+about = "The Saturday show."
+
+[[slots]]
+day = "sunday"
+show = "Guest DJ"
+host = "an invited guest"
+about = "The guest's slot. When no guest is invited, Sunday is off air."

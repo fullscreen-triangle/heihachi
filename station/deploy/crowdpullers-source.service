@@ -1,0 +1,12 @@
+[Unit]
+Description=Pretoria Crowd Pullers: hosts' audio over TLS (:8443 -> Icecast)
+After=network.target icecast2.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/stunnel /etc/stunnel/crowdpullers.cfg
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

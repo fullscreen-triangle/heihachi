@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pretoria Crowd Pullers</title>
+<meta name="description" content="Friends talking over music they love, on air only when we are. Nothing is recorded; the tracklist stays so the artists are known.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE  a friends' radio night: warm, a little proud of not being professional
+   IDEA   Pretoria in October: jacaranda blossom over the street, a studio's red on-air lamp
+   PICTURE a jacaranda branch heavy with blossom beside the on-air panel
+   COLOUR jacaranda violet ground for the masthead, white or night page, lamp red, blossom lilac
+   TYPE   Archivo Black for the name, Inter for everything read
+   LAYOUT masthead: name, about, the on-air panel with play; branch to the right. Then now playing and messages side by side, the week's shows, past tracklists */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#141119);--ink:light-dark(#1b1426,#eee9f6);--mut:light-dark(#5e5670,#ada6bd);--rule:light-dark(#e3def0,#2e2840);--soft:light-dark(#f6f3fc,#1d1826);--vio:#4a2c86;--vio2:#3a2069;--lil:#b9a0f2;--lamp:#ff3b30;--acc:light-dark(#5b37b0,#c4adff)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Archivo Black",Inter,sans-serif;font-weight:400;letter-spacing:-.01em;line-height:1.05;margin:0;text-wrap:balance}
+h2{font-size:clamp(24px,3vw,30px);margin-bottom:14px}
+p{margin:0 0 12px;max-width:66ch}
+.band{padding-block:clamp(26px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1180px;margin:0 auto}
+.mast{background:var(--vio);color:#fff;position:relative;overflow:hidden}
+.mast .in{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:24px;align-items:center;position:relative}
+.mast h1{font-size:clamp(40px,6.4vw,76px);color:#fff}
+.mast p{color:#e7defa;font-size:18px;margin-top:16px}
+.branch{width:100%;height:clamp(220px,30vw,380px);display:block}
+.air{margin-top:24px;background:var(--vio2);border-radius:14px;padding:18px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;max-width:560px}
+.play{width:72px;height:72px;border-radius:50%;border:0;background:#fff;color:var(--vio);cursor:pointer;display:grid;place-items:center}
+.play:disabled{background:#6f58a3;color:#b6a8d6;cursor:default}
+.play:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid var(--lil);outline-offset:3px}
+.lamp{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:15px}
+.lamp i{width:12px;height:12px;border-radius:50%;background:#7a6a9c;display:inline-block}
+.on .lamp i{background:var(--lamp);box-shadow:0 0 0 4px rgba(255,59,48,.25)}
+.show{font-size:20px;font-weight:600;margin-top:2px;color:#fff}
+.sub{font-size:14px;color:#cfc2ef;margin-top:2px}
+.two{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr);gap:clamp(20px,4vw,56px);align-items:start}
+ol.tl{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
+ol.tl li{display:grid;grid-template-columns:4.2em minmax(0,1fr);gap:12px;padding:10px 0;border-bottom:1px solid var(--rule)}
+ol.tl time{color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}
+ol.tl b{font-weight:600}
+ol.tl li:last-child.now b::after{content:"  now";color:var(--lamp);font-size:13px;font-weight:600}
+.empty{color:var(--mut)}
+form{display:grid;gap:10px}
+label{font-size:14px;font-weight:600}
+input,textarea{font:16px Inter,sans-serif;padding:10px 12px;border:1px solid var(--rule);border-radius:8px;background:var(--bg);color:var(--ink);width:100%}
+textarea{min-height:110px;resize:vertical}
+button.send{font:600 16px Inter,sans-serif;min-height:46px;border-radius:8px;border:0;background:var(--acc);color:var(--bg);cursor:pointer;padding:0 18px;justify-self:start}
+button.send:disabled{opacity:.45;cursor:default}
+.note{font-size:14px;color:var(--mut)}
+.days{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.day{background:var(--soft);border:1px solid var(--rule);border-radius:12px;padding:18px}
+.day h3{font:600 14px Inter,sans-serif;color:var(--mut);margin:0 0 6px;text-transform:capitalize}
+.day .t{font-family:"Archivo Black",Inter,sans-serif;font-size:22px;line-height:1.1}
+.day .h{color:var(--mut);margin:4px 0 10px;font-size:15px}
+.day.live{border-color:var(--lamp)}
+.tag{font-size:13px;font-weight:600;color:var(--acc)}
+.tag.red{color:var(--lamp)}
+details{border-top:1px solid var(--rule);padding:12px 0}
+summary{cursor:pointer;font-weight:600;min-height:28px}
+summary span{color:var(--mut);font-weight:400}
+footer{background:var(--vio);color:#e7defa}
+footer p{max-width:72ch}
+footer b{color:#fff}
+@media(max-width:760px){.mast .in,.two{grid-template-columns:minmax(0,1fr)}.branch{height:200px;order:-1;margin:-10px 0 -20px}.days{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:no-preference){.on .lamp i{animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{50%{box-shadow:0 0 0 8px rgba(255,59,48,0)}}}
+</style>
+</head>
+<body>
+<header class="band mast"><div class="in">
+  <div>
+    <h1>Pretoria Crowd Pullers</h1>
+    <p id="about">Friends talking over music they love, on air only when we are.</p>
+    <div class="air" id="air">
+      <button class="play" id="play" type="button" aria-label="Listen" disabled>
+        <svg id="pi" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path d="M9 5 L25 15 L9 25 Z" fill="currentColor"/></svg>
+      </button>
+      <div>
+        <div class="lamp"><i></i><span id="lampt">Off air</span></div>
+        <div class="show" id="showt">Nothing on right now</div>
+        <div class="sub" id="subt">Shows happen on Fridays, Saturdays and Sundays, when they happen.</div>
+      </div>
+    </div>
+    <audio id="audio" preload="none"></audio>
+  </div>
+  <svg class="branch" id="branch" viewBox="0 0 520 380" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+</div></header>
+
+<section class="band"><div class="in two">
+  <div>
+    <h2>Tracklist</h2>
+    <ol class="tl" id="tl"></ol>
+    <p class="note" id="tlnote" style="margin-top:10px">Every track played is listed, so the artists are known.</p>
+  </div>
+  <div>
+    <h2>Talk to the hosts</h2>
+    <form id="msg">
+      <label for="mname">Your name, if you like</label>
+      <input id="mname" maxlength="40" autocomplete="nickname">
+      <label for="mtext">Message</label>
+      <textarea id="mtext" maxlength="500" required></textarea>
+      <button class="send" id="msend" type="submit">Send to the hosts</button>
+      <p class="note" id="mstate" role="status">Messages reach the hosts only during a show, and are deleted when it ends.</p>
+    </form>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="in">
+  <h2>The week</h2>
+  <div class="days" id="days"></div>
+  <p class="note" id="tz" style="margin-top:12px"></p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="in">
+  <h2>Past tracklists</h2>
+  <div id="past"></div>
+</div></section>
+
+<footer class="band"><div class="in">
+  <p><b>The name</b> comes from a high-school dance group in Pretoria: people who were not necessarily good at dancing, but really wanted to dance.</p>
+  <p><b>Nothing is recorded.</b> What is said and played goes out live and is gone. There is no replay. Messages are deleted when a show ends. Only the tracklist stays.</p>
+</div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let S=null,playing=false;
+const audio=$('audio'),play=$('play');
+const hm=t=>new Date(t*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+
+/* the branch: drawn once, blossoms stamped with a seeded random */
+{
+  let s=11;const r=()=>(s=s*16807%2147483647)/2147483647;
+  let h='<path d="M520 40 C420 60 360 120 300 150 C240 180 170 190 90 260 C60 285 40 320 30 380" fill="none" stroke="#2a1648" stroke-width="12" stroke-linecap="round"/>';
+  h+='<path d="M330 135 C340 90 380 60 420 40 M220 178 C200 140 210 100 240 70 M150 215 C120 200 90 190 50 200" fill="none" stroke="#2a1648" stroke-width="6" stroke-linecap="round"/>';
+  const pts=[[420,40],[380,60],[300,150],[240,70],[210,110],[220,178],[150,215],[50,200],[90,190],[120,250],[470,55],[330,120]];
+  const bl=(x,y,k,c)=>`<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${(r()*360).toFixed(0)}) scale(${k.toFixed(2)})"><path d="M0 0 C-7 -6 -7 -16 0 -20 C7 -16 7 -6 0 0Z" fill="${c}"/><path d="M0 0 C-12 -2 -18 -10 -15 -16 C-8 -14 -3 -8 0 0Z" fill="${c}" opacity=".85"/><path d="M0 0 C12 -2 18 -10 15 -16 C8 -14 3 -8 0 0Z" fill="${c}" opacity=".85"/><circle r="2.4" cy="-4" fill="#2a1648" opacity=".55"/></g>`;
+  const cols=['#b9a0f2','#9d7ee6','#cdb8ff','#8a68dc'];
+  pts.forEach(([x,y])=>{for(let i=0;i<14;i++){const a=r()*Math.PI*2,d=r()*42;h+=bl(x+Math.cos(a)*d,y+Math.sin(a)*d*.8,.7+r()*.7,cols[i%4]);}});
+  for(let i=0;i<9;i++)h+=bl(60+r()*420,300+r()*70,.55+r()*.4,cols[i%4]);
+  $('branch').innerHTML=h;
+}
+
+const setPlay=on=>{
+  playing=on;
+  $('pi').innerHTML=on?'<rect x="7" y="6" width="6" height="18" fill="currentColor"/><rect x="17" y="6" width="6" height="18" fill="currentColor"/>':'<path d="M9 5 L25 15 L9 25 Z" fill="currentColor"/>';
+  play.setAttribute('aria-label',on?'Stop':'Listen');
+};
+play.addEventListener('click',async()=>{
+  if(playing){audio.pause();audio.removeAttribute('src');audio.load();setPlay(false);return;}
+  audio.src='/live?'+Date.now();
+  try{await audio.play();setPlay(true);}catch(e){setPlay(false);$('subt').textContent='The browser would not start the audio. Press play again.';}
+});
+audio.addEventListener('error',()=>{if(playing){setPlay(false);}});
+
+const render=()=>{
+  if(!S)return;
+  const air=$('air');air.classList.toggle('on',S.on_air);
+  $('about').textContent=S.about;
+  $('lampt').textContent=S.on_air?`On air${S.listeners?' · '+S.listeners+' listening':''}`:'Off air';
+  if(S.on_air&&S.show){$('showt').textContent=S.show.title;$('subt').textContent=S.show.host?`with ${S.show.host}, since ${hm(S.show.started)}`:`since ${hm(S.show.started)}`;}
+  else{$('showt').textContent='Nothing on right now';$('subt').textContent='Shows happen on Fridays, Saturdays and Sundays, when they happen.';}
+  play.disabled=!S.on_air&&!playing;
+  if(!S.on_air&&playing){audio.pause();audio.removeAttribute('src');audio.load();setPlay(false);}
+  const tr=S.tracks||[];
+  $('tl').innerHTML=tr.length?tr.map((t,i)=>`<li class="${i===tr.length-1&&S.on_air?'now':''}"><time>${hm(t.t)}</time><span><b>${esc(t.artist)}</b>${t.artist&&t.title?' · ':''}${esc(t.title)}</span></li>`).join(''):`<li><span></span><span class="empty">${S.on_air?'The first track will appear here.':'Off air. The tracklist of the next show will appear here.'}</span></li>`;
+  $('msend').disabled=!S.on_air;
+  $('days').innerHTML=S.slots.map(d=>{const live=S.on_air&&S.show&&S.show.slot===d.day;const today=S.today===d.day;
+    return `<div class="day${live?' live':''}"><h3>${esc(d.day)}${d.time?' · '+esc(d.time):''}</h3><div class="t">${esc(d.show)}</div><div class="h">${esc(d.host)}</div><p class="note" style="margin:0 0 8px">${esc(d.about)}</p>${live?'<span class="tag red">On air now</span>':today?'<span class="tag">Today, if it happens</span>':''}</div>`;}).join('');
+  $('tz').textContent=`Times are ${S.timezone.replace('_',' ')} time. A show is on air only while its host is.`;
+  $('past').innerHTML=(S.past||[]).length?S.past.map(p=>`<details><summary>${esc(p.title)} <span>· ${esc(p.date)} · ${p.tracks.length} ${p.tracks.length===1?"track":"tracks"}</span></summary><ol class="tl">${p.tracks.map(t=>`<li><time>${hm(t.t)}</time><span><b>${esc(t.artist)}</b>${t.artist&&t.title?' · ':''}${esc(t.title)}</span></li>`).join('')}</ol></details>`).join(''):'<p class="empty">No show has aired yet.</p>';
+};
+
+const connect=()=>{
+  const es=new EventSource('/api/events');
+  es.onmessage=e=>{S=JSON.parse(e.data);render();};
+  es.onerror=()=>{es.close();setTimeout(connect,4000);};
+};
+fetch('/api/state').then(r=>r.json()).then(s=>{S=s;render();}).catch(()=>{});
+connect();
+
+$('msg').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const text=$('mtext').value.trim();if(!text)return;
+  $('msend').disabled=true;
+  try{
+    const r=await fetch('/api/message',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('mname').value,text})});
+    const j=await r.json();
+    if(r.ok){$('mtext').value='';$('mstate').textContent='Sent. The hosts can see it now.';}
+    else $('mstate').textContent=j.error||'Not sent.';
+  }catch(_){$('mstate').textContent='Not sent: the station could not be reached.';}
+  $('msend').disabled=!(S&&S.on_air);
+});
+}
+</script>
+</body>
+</html>

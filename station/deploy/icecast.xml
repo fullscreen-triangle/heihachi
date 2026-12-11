@@ -1,0 +1,49 @@
+<!-- Pretoria Crowd Pullers: Icecast on loopback only. Caddy serves /live over TLS.
+     Nothing is dumped to disk; the access log goes to /dev/null. -->
+<icecast>
+  <location>Pretoria Crowd Pullers</location>
+  <admin>none</admin>
+  <hostname>@HOST@</hostname>
+  <limits>
+    <clients>220</clients>
+    <sources>2</sources>
+    <queue-size>524288</queue-size>
+    <client-timeout>30</client-timeout>
+    <header-timeout>15</header-timeout>
+    <source-timeout>10</source-timeout>
+    <burst-on-connect>1</burst-on-connect>
+    <burst-size>65535</burst-size>
+  </limits>
+  <authentication>
+    <source-password>@SOURCE@</source-password>
+    <relay-password>@ADMIN@</relay-password>
+    <admin-user>admin</admin-user>
+    <admin-password>@ADMIN@</admin-password>
+  </authentication>
+  <listen-socket>
+    <port>8100</port>
+    <bind-address>127.0.0.1</bind-address>
+  </listen-socket>
+  <mount type="normal">
+    <mount-name>/live</mount-name>
+    <max-listeners>200</max-listeners>
+    <public>0</public>
+    <stream-name>Pretoria Crowd Pullers</stream-name>
+  </mount>
+  <fileserve>1</fileserve>
+  <paths>
+    <basedir>/usr/share/icecast2</basedir>
+    <logdir>/var/log/icecast2</logdir>
+    <webroot>/usr/share/icecast2/web</webroot>
+    <adminroot>/usr/share/icecast2/admin</adminroot>
+  </paths>
+  <logging>
+    <accesslog>access.log</accesslog>
+    <errorlog>error.log</errorlog>
+    <loglevel>2</loglevel>
+    <logsize>1000</logsize>
+  </logging>
+  <security>
+    <chroot>0</chroot>
+  </security>
+</icecast>

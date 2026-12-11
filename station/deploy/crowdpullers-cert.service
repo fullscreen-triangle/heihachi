@@ -1,0 +1,6 @@
+[Unit]
+Description=Copy the station's certificate to stunnel
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crowdpullers-cert-sync

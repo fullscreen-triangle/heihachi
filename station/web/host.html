@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Host · Pretoria Crowd Pullers</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#141119);--ink:light-dark(#1b1426,#eee9f6);--mut:light-dark(#5e5670,#ada6bd);--rule:light-dark(#e3def0,#2e2840);--soft:light-dark(#f6f3fc,#1d1826);--vio:#4a2c86;--lamp:#ff3b30;--acc:light-dark(#5b37b0,#c4adff)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
+header{background:var(--vio);color:#fff;padding:18px max(4vw,16px);display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between}
+h1{font:400 26px/1.1 "Archivo Black",Inter,sans-serif;margin:0}
+h2{font:600 18px Inter,sans-serif;margin:0 0 10px}
+main{padding:20px max(4vw,16px);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;max-width:1240px;margin:0 auto}
+section{background:var(--soft);border:1px solid var(--rule);border-radius:10px;padding:16px}
+.lamp{display:inline-flex;gap:8px;align-items:center;font-weight:600}
+.lamp i{width:12px;height:12px;border-radius:50%;background:#8a7aac}
+.on .lamp i{background:var(--lamp)}
+label{font-size:14px;font-weight:600;display:block;margin:8px 0 4px}
+input,select,textarea{font:16px Inter,sans-serif;padding:9px 11px;border:1px solid var(--rule);border-radius:7px;background:var(--bg);color:var(--ink);width:100%}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:7px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);cursor:pointer}
+button.main{background:var(--acc);color:var(--bg);border-color:var(--acc)}
+button.end{border-color:var(--lamp);color:var(--lamp)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:10px}
+.row>div{flex:1 1 10em}
+ol{list-style:none;margin:0;padding:0}
+li{display:grid;grid-template-columns:4em minmax(0,1fr) auto;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--rule)}
+li time{color:var(--mut);font-variant-numeric:tabular-nums}
+li.done{opacity:.5}
+.msg{grid-template-columns:4em minmax(0,1fr) auto}
+.msg b{display:block}
+code,pre{font:13.5px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+pre{background:var(--bg);border:1px solid var(--rule);border-radius:7px;padding:10px;white-space:pre-wrap;margin:6px 0 0}
+.note{font-size:14px;color:var(--mut)}
+.wide{grid-column:1/-1}
+dl{display:grid;grid-template-columns:7em minmax(0,1fr);gap:4px 10px;margin:0}
+dt{color:var(--mut)}
+dd{margin:0}
+#err{color:var(--lamp);font-weight:600}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<header id="hd"><h1>Pretoria Crowd Pullers · host</h1><div><span class="lamp"><i></i><span id="lampt">Off air</span></span> <span id="who" class="note" style="color:#e7defa"></span></div></header>
+<main>
+  <p id="err" class="wide" hidden></p>
+  <section>
+    <h2>The show</h2>
+    <p id="showt" style="margin:0 0 6px"></p>
+    <div class="row">
+      <div><label for="slot">Slot</label><select id="slot"></select></div>
+      <div><label for="title">Title (optional)</label><input id="title" maxlength="80"></div>
+      <button class="main" id="setshow" type="button">Set the show</button>
+    </div>
+    <div class="row"><button class="end" id="end" type="button">End the show</button></div>
+    <p class="note">The show starts by itself when your stream connects, and ends 5 minutes after it disconnects. Ending it deletes the messages and keeps the tracklist.</p>
+  </section>
+  <section>
+    <h2>Messages from listeners</h2>
+    <ol id="msgs"></ol>
+    <p class="note" id="msgnote">Listeners can write while you are on air. Tick one once it has been read out.</p>
+  </section>
+  <section>
+    <h2>Tracklist</h2>
+    <form id="addt" class="row">
+      <div><label for="artist">Artist</label><input id="artist" maxlength="200"></div>
+      <div><label for="track">Title</label><input id="track" maxlength="200"></div>
+      <button class="main" type="submit">Add</button>
+    </form>
+    <ol id="tracks" style="margin-top:12px"></ol>
+    <p class="note">Tracks also arrive by themselves from the stream's metadata ("Artist - Title"), which Mixxx, BUTT and the studio send.</p>
+  </section>
+  <section>
+    <h2>Connect your stream</h2>
+    <dl id="src"></dl>
+    <label>From a terminal (ffmpeg, any input)</label>
+    <pre id="ff"></pre>
+    <p class="note">In Mixxx: Preferences → Live Broadcasting, type Icecast 2, host and port as above, mount <code>/live</code>, login <code>source</code>, the password, MP3 at 128 kbps or more, and enable TLS if offered. These settings are for hosts only: do not share this page.</p>
+  </section>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hm=t=>new Date(t*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+let tok='';
+try{const m=location.hash.match(/t=([A-Za-z0-9_-]+)/);if(m){sessionStorage.setItem('pcp-host',m[1]);history.replaceState(null,'',location.pathname);}tok=sessionStorage.getItem('pcp-host')||'';}catch(_){const m=location.hash.match(/t=([A-Za-z0-9_-]+)/);tok=m?m[1]:'';}
+let S=null;
+const err=t=>{$('err').hidden=!t;$('err').textContent=t||'';};
+const api=async(path,body)=>{
+  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+tok},body:JSON.stringify(body||{})});
+  const j=await r.json();if(!r.ok){err(j.error||'refused');return null;}err('');S=j;render();return j;
+};
+const render=()=>{
+  if(!S)return;
+  $('hd').classList.toggle('on',S.on_air);
+  $('lampt').textContent=S.on_air?`On air · ${S.listeners} listening`:'Off air';
+  $('who').textContent='signed in as '+S.host;
+  $('showt').textContent=S.show?`${S.show.title}${S.show.host?' with '+S.show.host:''}, since ${hm(S.show.started)}`:'No show running.';
+  const sel=$('slot');if(!sel.options.length)sel.innerHTML=S.slots.map(s=>`<option value="${esc(s.day)}">${esc(s.day)}: ${esc(s.show)}</option>`).join('');
+  if(S.show&&S.show.slot&&document.activeElement!==sel)sel.value=S.show.slot;
+  $('tracks').innerHTML=S.tracks.length?S.tracks.map((t,i)=>`<li><time>${hm(t.t)}</time><span><b>${esc(t.artist)}</b> ${esc(t.title)}</span><button type="button" data-rm="${i}" aria-label="Remove">×</button></li>`).join(''):'<li><span></span><span class="note">No tracks yet.</span><span></span></li>';
+  const ms=S.messages||[];
+  $('msgs').innerHTML=ms.length?ms.slice().reverse().map(m=>`<li class="msg${m.done?' done':''}"><time>${hm(m.t)}</time><span><b>${esc(m.name||'someone')}</b>${esc(m.text)}</span><button type="button" data-done="${esc(m.id)}">${m.done?'Undo':'Read'}</button></li>`).join(''):'<li><span></span><span class="note">No messages.</span><span></span></li>';
+  const s=S.source;
+  $('src').innerHTML=`<dt>Server</dt><dd>${esc(s.server)}</dd><dt>Port</dt><dd>${s.port} (TLS)</dd><dt>Mount</dt><dd>${esc(s.mount)}</dd><dt>User</dt><dd>${esc(s.user)}</dd><dt>Password</dt><dd><code>${esc(s.password)}</code></dd>`;
+  $('ff').textContent=`ffmpeg -re -i INPUT -c:a libmp3lame -b:a 192k -content_type audio/mpeg -f mp3 -tls 1 -ice_name "Pretoria Crowd Pullers" "${s.url}"`;
+};
+$('tracks').addEventListener('click',e=>{const i=e.target.dataset.rm;if(i!==undefined)api('/api/host/track/remove',{index:+i});});
+$('msgs').addEventListener('click',e=>{const id=e.target.dataset.done;if(id)api('/api/host/message/done',{id});});
+$('setshow').addEventListener('click',()=>api('/api/host/show',{slot:$('slot').value,title:$('title').value}));
+$('end').addEventListener('click',()=>api('/api/host/end'));
+$('addt').addEventListener('submit',async e=>{e.preventDefault();const j=await api('/api/host/track',{artist:$('artist').value,title:$('track').value});if(j){$('artist').value='';$('track').value='';$('artist').focus();}});
+const connect=()=>{
+  const es=new EventSource('/api/host/events?t='+encodeURIComponent(tok));
+  es.onmessage=e=>{S=JSON.parse(e.data);render();};
+  es.onerror=()=>{es.close();fetch('/api/host/state',{headers:{'Authorization':'Bearer '+tok}}).then(r=>{if(r.status===401)err('This link is not a host link. Ask for a new one.');else setTimeout(connect,4000);});};
+};
+if(!tok)err('Open this page with your host link.');else connect();
+}
+</script>
+</body>
+</html>
