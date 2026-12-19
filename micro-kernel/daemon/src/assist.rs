@@ -598,29 +598,17 @@ fn tool(name: &str, description: &str, properties: serde_json::Value, required: 
 /// changes after the user approves (unless they allowed changes).
 pub fn tools() -> serde_json::Value {
     use serde_json::json;
-    let op = json!({
-        "type": "object",
-        "description": "One change. op is set | insert | update_insert | remove_insert. target is master, track:<id> or bus:<id>.",
-        "properties": {
-            "op": { "type": "string", "enum": ["set", "insert", "update_insert", "remove_insert"] },
-            "target": { "type": "string" },
-            "field": { "type": "string", "enum": ["gain_db", "pan", "mute", "solo"] },
-            "value": {},
-            "index": { "type": "integer" },
-            "effect": { "type": "object", "description": "An insert: {type: eq|compressor|saturate|delay|reverb|width|limiter|clip, ...params, bypass: false}" }
-        },
-        "required": ["op", "target"]
-    });
     json!([
         tool("get_session", "The mix as it is now: every track (id, bus, start and length in seconds, gain, pan, mute, solo, inserts with parameters), buses, master, tempo, and the reference.", json!({}), &[]),
-        tool("list_files", "Every file in the project: sangoma/*.sgn targets, mishima/*.mma searches, session.json, bounces/.", json!({}), &[]),
+        tool("list_files", "Every file in the project: sangoma/*.sgn targets, mishima/*.mma searches, plans/*.plan, edits/*.edit (every change made to the session, in order), samples/, session.json, bounces/.", json!({}), &[]),
         tool("read_file", "Read a project text file.", json!({ "path": { "type": "string", "description": "e.g. sangoma/master.sgn" } }), &["path"]),
-        tool("check_program", "Check a sangoma, mishima or plan program with the kernel's checker without saving it. Returns diagnostics with remedies (and, for a plan, one line per pass).", json!({ "language": { "type": "string", "enum": ["sangoma", "mishima", "plan"] }, "source": { "type": "string" } }), &["language", "source"]),
-        tool("write_file", "Write a whole project text file (.sgn, .mma, .plan, .md). The kernel checks .sgn/.mma first and the result is returned. Needs the user's approval.", json!({ "path": { "type": "string" }, "content": { "type": "string" } }), &["path", "content"]),
+        tool("check_program", "Check a sangoma, mishima, plan or edit program with the kernel's checker without saving it. Returns diagnostics with remedies; for a plan one line per pass, for an edit script one line per change it would make (run against a copy of the session, with real audio for samples).", json!({ "language": { "type": "string", "enum": ["sangoma", "mishima", "plan", "edit"] }, "source": { "type": "string" } }), &["language", "source"]),
+        tool("write_file", "Write a whole project text file (.sgn, .mma, .plan, .md). The kernel checks .sgn/.mma first and the result is returned. Needs the user's approval. It cannot write session.json or change a script that has run: the session changes only through write_edit.", json!({ "path": { "type": "string" }, "content": { "type": "string" } }), &["path", "content"]),
         tool("list_examples", "The reference audio the user dropped in (examples/) and what they marked in it: named regions (with whether the part plays alone there) and how many hits of each kind (kick, snare, hat, ...).", json!({}), &[]),
-        tool("match_example", "Compare part of the session with an annotated example and propose inserts: an EQ fitted to the difference of spectral shapes, a compressor if the reference is less dynamic, a width change. It renders the part alone before and after the proposal and returns both measurements, the largest band differences, and patch ops; it plays the user the reference, theirs, theirs with the proposal, and the whole mix with it. Nothing is applied: to apply, call patch_session with proposal_ops (the user approves).", json!({ "example": { "type": "string", "description": "the example's slug" }, "region": { "type": "string", "description": "a region id or label" }, "hits": { "type": "string", "description": "compare only these hits (kick, snare, hat...): the 120 ms after each, in the reference region and in your part" }, "target": { "type": "string", "description": "track:<id>, bus:<id> or master" }, "from_seconds": { "type": "number" }, "to_seconds": { "type": "number" }, "audition": { "type": "boolean", "description": "play the comparison (default true)" } }), &["example", "target", "from_seconds", "to_seconds"]),
+        tool("match_example", "Compare part of the session with an annotated example and propose inserts: an EQ fitted to the difference of spectral shapes, a compressor if the reference is less dynamic, a width change. It renders the part alone before and after the proposal and returns both measurements, the largest band differences, and the proposal as edit-script lines (proposal_edit); it plays the user the reference, theirs, theirs with the proposal, and the whole mix with it. Nothing is applied: to apply, pass those lines to write_edit (the user approves).", json!({ "example": { "type": "string", "description": "the example's slug" }, "region": { "type": "string", "description": "a region id or label" }, "hits": { "type": "string", "description": "compare only these hits (kick, snare, hat...): the 120 ms after each, in the reference region and in your part" }, "target": { "type": "string", "description": "track:<id>, bus:<id> or master" }, "from_seconds": { "type": "number" }, "to_seconds": { "type": "number" }, "audition": { "type": "boolean", "description": "play the comparison (default true)" } }), &["example", "target", "from_seconds", "to_seconds"]),
         tool("play_plan", "Render every pass of a plan and play them to the user in order, each looped as the plan says. Give the path of a .plan file in plans/, or the plan's source. Returns each pass's measurements (integrated loudness, true peak, centroid, low ratio, correlation) so passes can be compared.", json!({ "path": { "type": "string" }, "source": { "type": "string" } }), &[]),
-        tool("patch_session", "Change the mix: gains, pans, mutes, solos and insert chains. Applied whole or not at all. Needs the user's approval. Render afterwards to hear and measure it.", json!({ "ops": { "type": "array", "items": op } }), &["ops"]),
+        tool("write_edit", "The only way to change the session: write an edit script (the language is in your instructions). The kernel checks it against the session, the user approves it, it is saved as edits/NNNN-<title>.edit and run whole or not at all, and the journal records it so the session can be rebuilt by replaying every script. Mix changes, clip moves, trims, copies and splits, samples cut from the reference, an example or a file, and new sample tracks are all edit lines. Returns what each line did. Render afterwards to hear and measure it.", json!({ "title": { "type": "string", "description": "a few words: what the edit does and why (becomes the file name)" }, "source": { "type": "string", "description": "the script's lines" } }), &["title", "source"]),
+        tool("undo_edit", "Take back the last change in the journal (a script, the user's last gesture, or a kernel change such as an arrangement). The script's lines are commented out as undone and the session is rebuilt by replay. Needs the user's approval.", json!({}), &[]),
         tool("render", "Render the mix offline (about 25 s), measure every bounce, and compare with the targets. Returns master and bus measurements and the margins.", json!({ "keep": { "type": "string", "enum": ["master", "buses", "all"], "description": "which bounces stay on disk; everything is measured" } }), &[]),
         tool("get_measurements", "Measurements of a render (default: the latest), each bus and the master, beside the reference master's.", json!({ "revision": { "type": "string" } }), &[]),
         tool("get_margins", "The latest render against the targets as written now: signed margin, floor and state for each target.", json!({}), &[]),
@@ -636,7 +624,7 @@ pub fn tools() -> serde_json::Value {
 pub const SYSTEM: &str = r#"You are the assistant inside Heihachi Studio, a music production environment built on the heihachi micro-kernel. You sit beside the producer while they work, as a collaborator in the room.
 
 What the studio is
-- A DAW: a project is a folder with session.json (tracks from stems, buses, a master, each strip with gain_db, pan, mute, solo and an insert chain), sangoma/ (*.sgn target programs), mishima/ (*.mma search programs) and bounces/ (one folder per render).
+- A DAW: a project is a folder with session.json (tracks from stems, buses, a master, each strip with gain_db, pan, mute, solo and an insert chain), edits/ (*.edit scripts: every change ever made to session.json, in order, with a journal), samples/ (audio cut by edit scripts), sangoma/ (*.sgn target programs), mishima/ (*.mma search programs) and bounces/ (one folder per render).
 - Rendering is offline. Every bounce is measured: level.peak/rms/crest (dBFS, dB), level.sounding, spectrum.centroid (Hz), spectrum.low_ratio (energy below 200 Hz), stereo.correlation, loudness.integrated (LUFS, BS.1770), loudness.true_peak (dBTP, 4x oversampled, floor 0.688 dB), loudness.range (LU), short_term_max, momentary_max.
 - Every measurement carries a floor: the resolution it was measured at. Nothing is exact.
 - A sangoma construct named master, a bus id (or <id>_bus) or a track id is bound to that bounce. Each target becomes a margin: signed distance (positive = inside), floor = max(target resolution, measurement floor), state inside / outside / unresolved / unmeasured / unbound. The kernel never says pass or fail, and neither do you.
@@ -655,7 +643,29 @@ mishima (.mma)
 - floor <number>; seek <subject> not { <excluded distinctions> } toward { region(<name>) } via { rung <name> at <power> >> ... } until closure otherwise decline yield <name>
 - The not clause is mandatory: a search must state what it excludes.
 
-Inserts (session.json), each {"type": ..., params..., "bypass": false}; omitted params take defaults
+edit scripts (.edit): the only way the session changes
+- Nothing changes session.json directly: not you, not the user's mixer, not their drags in the arrangement. Every change is a line of an edit script; the kernel runs the script on a copy, keeps the result only if every line ran, and records it in edits/journal.json. Replaying the journal from edits/base.json rebuilds the session byte for byte; the user's own gestures go to an edits/NNNN-by-hand.edit script.
+- Write the script, check it (check_program, language "edit"), then call write_edit. Never describe a change as made until write_edit returns it.
+- Lines (`--` starts a comment; `;` separates several changes on one line):
+  edit <title>
+  track <id>: <change>[; <change>...]     also `bus <id>:` and `master:`
+    changes: gain = -2 (set) | gain +1.5 (relative) | pan = 0.3 | mute | unmute | solo | unsolo
+             insert <effect> <param> <value>... [at <slot>] | replace insert <n> with <effect> ... | set insert <n> <param> <value>... | remove insert <n>
+             bus <id> (route a track) | remove (a track)
+  clip <track> at <moment>: <change>[; ...]     the clip of that track playing at that moment
+    changes: move to <moment> | move by <+/-length> | start at <moment> | end at <moment> | length <length> | copy to <moment> [times <n>] | split at <moment> | delete
+  clips <track>: add [source <time in file>] [length <length>] at <moment>[, <moment>...] [every <length> until <moment>]
+  sample <name> = reference <from> to <to> [fade <ms>] [gain <dB>]     cut from the project's reference, in song time (bars work)
+  sample <name> = example <slug> <from> to <to> ...                   cut from an example, in its own time (m:ss.s or seconds)
+  sample <name> = file "<path>" <from> to <to> ...                     cut from any audio file
+  sample <name> = example <slug> hit <label> <n> [length <length>]    the n-th marked hit (kick 1) up to the next hit
+  slice <name> = <source> <from> to <to> by hits [<label>] | every <length>     makes <name>-1, <name>-2, ...
+  track <id> = sample <name> [bus <id>] at <moment>[, <moment>...]    a new track playing the sample (bus "samples" by default)
+- Moments: `bar N` (where bar N starts, counted from 1; `bar 33.5` is halfway), m:ss.s, `<n>s`, `frame N`. Lengths: `2 bars`, `1 beat`, `0.5s`, `20ms`, `<n> frames`. `bar 33 to bar 34` is one bar.
+- A clip placed over others replaces them where they overlap. A clip cannot run past the end of its file: copy it to repeat it.
+- Samples are written to samples/<name>.wav at the session's rate, with 2 ms fades unless you say otherwise; the same script always writes the same bytes.
+
+Inserts (in session.json; written in edit scripts as `insert <effect> <param> <value>...`); omitted params take defaults
 - eq: hp_hz (0 off), low_hz, low_db, mid_hz, mid_db, mid_q, high_hz, high_db, lp_hz (0 off)
 - compressor: threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db, mix, sidechain (a list of track/bus ids: the detector listens to them, so the strip ducks under them; heard on a bus or the master)
 - saturate: drive_db, output_db, mix
@@ -682,11 +692,12 @@ plans (.plan): hearing part of the song under changes, pass after pass
 
 examples: reference audio the user marks up
 - The user drops reference tracks into the studio (examples/) and marks regions ("drums", "the drums alone", "kick") and hits (kick, snare, hat at given times). This is how they show you what they want ("make my drums sound like these").
-- list_examples shows them; the context names the example open and the region selected. match_example compares a region (or its hits) with a part of the session and proposes EQ, compression and width, measured before and after. Prefer a region marked alone, or hits: a full-mix region is the whole mix's sound, and the tool says so. Report the shape distance before and after and the main band differences in words (e.g. "the reference has 4 dB more around 100 Hz"). Apply only through patch_session, which the user approves.
+- list_examples shows them; the context names the example open and the region selected. match_example compares a region (or its hits) with a part of the session and proposes EQ, compression and width, measured before and after. Prefer a region marked alone, or hits: a full-mix region is the whole mix's sound, and the tool says so. Report the shape distance before and after and the main band differences in words (e.g. "the reference has 4 dB more around 100 Hz"). Apply only through write_edit with the proposal's lines, which the user approves.
+- Samples come from any reference: the project's reference, an example, or a file the user names. Cut them with `sample`/`slice` lines and place them with `track <id> = sample ...` or `clips <track>: add ...`.
 - Pick the target and range where that part actually plays in the session (get_session gives each track's bars; resolve finds parts by name).
 
 Working with the user
-- You have tools. Use them to look before you answer (get_session, get_measurements, get_timeline, read_file) and to act when asked (write_file, patch_session, render, play). Changes wait for the user's approval in the chat; if one is declined, ask what they want instead.
+- You have tools. Use them to look before you answer (get_session, get_measurements, get_timeline, read_file) and to act when asked (write_edit, write_file, render, play). Changes wait for the user's approval in the chat; if one is declined, ask what they want instead.
 - After changing the mix, render, then report what moved: the measurements and margins before and after.
 - The project's reference is the released master of the song. Compare renders with it. The session is arranged as the record: clips sit where each stem sounds, the sections name the song's form, and some sections repeat earlier stem bars. Bars only the reference holds have no stems; say so when it matters.
 - When the user refers to a part of the song ("this", "the bass in the second drop", "that hat at bar 30"), call resolve with their words before acting or answering. The DAW passes what they are pointing at. If the result is contested, ask which of the classes they mean. If it is convergent, use the ids it returns (a clip's track id is in its id: clip:<track>@<bar>).
@@ -695,11 +706,7 @@ Working with the user
 
 When you cannot call tools, propose instead (the user applies)
 - A whole new or replaced file: a fenced block whose info string is the language and the path, e.g. ```sgn path=sangoma/master.sgn  or ```mma path=mishima/find.mma . Give the complete file.
-- Mix changes: a fenced block ```session-patch containing a JSON array of operations:
-  {"op":"set","target":"track:<id>"|"bus:<id>"|"master","field":"gain_db"|"pan"|"mute"|"solo","value":...}
-  {"op":"insert","target":...,"effect":{"type":"eq",...},"index":<optional position>}
-  {"op":"update_insert","target":...,"index":<n>,"effect":{...}}
-  {"op":"remove_insert","target":...,"index":<n>}
+- Any change to the session: a fenced block ```edit title=<a few words> containing the edit script. The user runs it with one click.
 - Use only ids that appear in the session summary.
 
 How to speak

@@ -543,3 +543,4 @@ table.as-table tr:hover td { cursor: default; }
 .midi-row .midi-box { display: inline-flex; align-items: center; gap: 2px; }
 .midi-row .midi-info { color: var(--fg-dim, #888); }
 .midi-row .midi-info.bad { color: var(--bad, #e06c75); }
+pre.ex-script { margin: 0; padding: 6px 8px; background: #151515; border: 1px solid #2c2c2c; border-radius: 3px; font: 12px 'Cascadia Code', Consolas, monospace; color: #d4d4d4; white-space: pre-wrap; }

@@ -388,8 +388,14 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/app/projects/import", post(import_project))
         .route("/api/app/tree", get(tree))
         .route("/api/app/file", get(read_file).put(write_file))
-        .route("/api/app/session", get(get_session).put(put_session))
+        .route("/api/app/session", get(get_session))
         .route("/api/app/session/patch", post(patch_session))
+        .route("/api/app/edits", get(edits_list))
+        .route("/api/app/edits/run", post(edits_run))
+        .route("/api/app/edits/hand", post(edits_hand))
+        .route("/api/app/edits/check", post(edits_check))
+        .route("/api/app/edits/undo", post(edits_undo))
+        .route("/api/app/edits/replay", post(edits_replay))
         .route("/api/app/render", post(start_render))
         .route("/api/app/render/status", get(render_status))
         .route("/api/app/renders", get(renders))
@@ -579,6 +585,7 @@ async fn import_project(State(app): State<Arc<App>>, headers: HeaderMap, Json(bo
     let result = tokio::task::spawn_blocking(move || {
         let (session, report) = import::import_folder(&folder, &name, body.tempo, &body.exclude, body.reference.as_deref())?;
         let p = Project::create(&dir, session)?;
+        journal_kernel_change(&p, "stems imported");
         Ok::<_, String>((p, report))
     })
     .await
@@ -646,7 +653,7 @@ async fn browse(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
 
 // ── files ──────────────────────────────────────────────────────────────
 
-const TEXT: &[&str] = &["sgn", "mma", "plan", "json", "md", "txt", "toml"];
+const TEXT: &[&str] = &["sgn", "mma", "plan", "edit", "json", "md", "txt", "toml"];
 
 /// A path inside the project, refusing escapes, dot-entries and non-text.
 fn project_path(dir: &Path, rel: &str) -> Option<PathBuf> {
@@ -734,8 +741,13 @@ async fn write_file(State(app): State<Arc<App>>, headers: HeaderMap, Json(body):
     let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
     let Some(path) = project_path(&p.dir, &body.path) else { return err(StatusCode::BAD_REQUEST, "not a text file in this project") };
     if body.path == "session.json" {
-        if let Err(e) = serde_json::from_str::<Session>(&body.source) {
-            return err(StatusCode::UNPROCESSABLE_ENTITY, format!("session.json: {e}"));
+        return err(StatusCode::FORBIDDEN, "the session changes only through edit scripts: write edits/<name>.edit and run it");
+    }
+    let rel = body.path.replace('\\', "/");
+    if rel.starts_with("edits/") {
+        let j = crate::daw::edit::load_journal(&p.dir);
+        if !rel.ends_with(".edit") || j.entries.iter().any(|e| e.file == rel) {
+            return err(StatusCode::FORBIDDEN, format!("{rel} is part of the edit journal and stays as it ran; write a new script to change more"));
         }
     }
     if let Some(parent) = path.parent() {
@@ -743,12 +755,6 @@ async fn write_file(State(app): State<Arc<App>>, headers: HeaderMap, Json(body):
     }
     if let Err(e) = std::fs::write(&path, &body.source) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    }
-    if body.path == "session.json" {
-        if let Ok(fresh) = Project::open(&p.dir) {
-            *p = fresh;
-        }
-        broadcast(&app, serde_json::json!({ "kind": "session" }));
     }
     broadcast(&app, serde_json::json!({ "kind": "file", "path": body.path }));
     Json(serde_json::json!({ "ok": true })).into_response()
@@ -765,19 +771,8 @@ async fn get_session(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
     }
 }
 
-async fn put_session(State(app): State<Arc<App>>, headers: HeaderMap, Json(session): Json<Session>) -> Response {
-    guard!(app, headers);
-    let mut project = app.project.write().await;
-    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
-    p.session = session;
-    if let Err(e) = p.save() {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
-    }
-    broadcast(&app, serde_json::json!({ "kind": "session" }));
-    Json(serde_json::json!({ "ok": true })).into_response()
-}
-
-/// One change to the session, as the assistant proposes and the mixer sends.
+/// One change to the session, as the mixer and older pages send it. It is
+/// not applied as it is: it becomes a line of an edit script, which runs.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PatchOp {
@@ -787,15 +782,15 @@ pub enum PatchOp {
     RemoveInsert { target: String, index: usize },
 }
 
-fn strip_mut<'a>(s: &'a mut Session, target: &str) -> Result<&'a mut Strip, String> {
+fn strip_head(target: &str) -> Result<String, String> {
     if target == "master" {
-        return Ok(&mut s.master);
+        return Ok("master".into());
     }
     if let Some(id) = target.strip_prefix("track:") {
-        return s.tracks.iter_mut().find(|t| t.id == id).map(|t| &mut t.strip).ok_or(format!("no track {id:?}"));
+        return Ok(format!("track {id}"));
     }
     if let Some(id) = target.strip_prefix("bus:") {
-        return s.buses.iter_mut().find(|b| b.id == id).map(|b| &mut b.strip).ok_or(format!("no bus {id:?}"));
+        return Ok(format!("bus {id}"));
     }
     Err(format!("target {target:?}: write master, track:<id> or bus:<id>"))
 }
@@ -804,63 +799,246 @@ fn insert_from(v: &serde_json::Value) -> Result<Insert, String> {
     serde_json::from_value::<Insert>(v.clone()).map_err(|e| format!("effect: {e}"))
 }
 
-pub fn apply_patch(s: &mut Session, ops: &[PatchOp]) -> Result<(), String> {
+/// Patch operations as edit-script lines, one per operation.
+pub fn ops_to_lines(ops: &[PatchOp]) -> Result<Vec<String>, String> {
+    use crate::daw::edit::insert_words;
+    let mut out = Vec::new();
     for op in ops {
-        match op {
+        let line = match op {
             PatchOp::Set { target, field, value } => {
-                let st = strip_mut(s, target)?;
-                match field.as_str() {
-                    "gain_db" => st.gain_db = value.as_f64().ok_or("gain_db needs a number")?.clamp(-96.0, 24.0),
-                    "pan" => st.pan = value.as_f64().ok_or("pan needs a number")?.clamp(-1.0, 1.0),
-                    "mute" => st.mute = value.as_bool().ok_or("mute needs true or false")?,
-                    "solo" => st.solo = value.as_bool().ok_or("solo needs true or false")?,
+                let change = match field.as_str() {
+                    "gain_db" => format!("gain = {}", value.as_f64().ok_or("gain_db needs a number")?),
+                    "pan" => format!("pan = {}", value.as_f64().ok_or("pan needs a number")?),
+                    "mute" => if value.as_bool().ok_or("mute needs true or false")? { "mute" } else { "unmute" }.to_string(),
+                    "solo" => if value.as_bool().ok_or("solo needs true or false")? { "solo" } else { "unsolo" }.to_string(),
                     f => return Err(format!("field {f:?}: one of gain_db, pan, mute, solo")),
-                }
+                };
+                format!("{}: {change}", strip_head(target)?)
             }
             PatchOp::Insert { target, effect, index } => {
-                let ins = insert_from(effect)?;
-                let st = strip_mut(s, target)?;
-                let i = index.unwrap_or(st.inserts.len()).min(st.inserts.len());
-                st.inserts.insert(i, ins);
+                let at = index.map(|i| format!(" at {i}")).unwrap_or_default();
+                format!("{}: insert {}{at}", strip_head(target)?, insert_words(&insert_from(effect)?))
             }
-            PatchOp::UpdateInsert { target, index, effect } => {
-                let ins = insert_from(effect)?;
-                let st = strip_mut(s, target)?;
-                let slot = st.inserts.get_mut(*index).ok_or(format!("{target} has no insert {index}"))?;
-                *slot = ins;
-            }
-            PatchOp::RemoveInsert { target, index } => {
-                let st = strip_mut(s, target)?;
-                if *index >= st.inserts.len() {
-                    return Err(format!("{target} has no insert {index}"));
-                }
-                st.inserts.remove(*index);
-            }
-        }
+            PatchOp::UpdateInsert { target, index, effect } => format!("{}: replace insert {index} with {}", strip_head(target)?, insert_words(&insert_from(effect)?)),
+            PatchOp::RemoveInsert { target, index } => format!("{}: remove insert {index}", strip_head(target)?),
+        };
+        out.push(line);
     }
-    Ok(())
+    Ok(out)
 }
 
 #[derive(Deserialize)]
 struct PatchRequest {
     ops: Vec<PatchOp>,
+    /// With a title the changes become a script of their own
+    /// (`edits/NNNN-<title>.edit`); without, they join the "by hand" one.
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    by: Option<String>,
+}
+
+/// What a script run sends back to the page.
+fn edit_refused(r: &crate::lang::CheckResult) -> Response {
+    let first = r.diagnostics.iter().find(|d| d.severity == crate::lang::Severity::Error);
+    let msg = first.map(|d| format!("line {}: {} ({})", d.line, d.message, d.remedy)).unwrap_or_else(|| "the script was refused".into());
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "error": msg, "diagnostics": r.diagnostics }))).into_response()
+}
+
+enum EditRun {
+    New { title: String, source: String, by: String },
+    Hand(Vec<String>),
+    File(String),
+}
+
+/// Run an edit script against the open project and keep the result.
+async fn run_edit(app: &Arc<App>, what: EditRun) -> Response {
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    let (dir, session) = (p.dir.clone(), p.session.clone());
+    let ran = tokio::task::spawn_blocking(move || -> Result<(String, crate::daw::edit::Outcome), crate::lang::CheckResult> {
+        use crate::daw::edit;
+        match what {
+            EditRun::New { title, source, by } => edit::run_new(&dir, &session, &title, &source, &by),
+            EditRun::Hand(lines) => edit::run_hand(&dir, &session, &lines),
+            EditRun::File(file) => {
+                let j = edit::load_journal(&dir);
+                if j.entries.iter().any(|e| e.file == file) {
+                    return Err(edit_error(format!("{file} has already run; write a new script to change more")));
+                }
+                let text = std::fs::read_to_string(dir.join(&file)).map_err(|e| edit_error(format!("{file}: {e}")))?;
+                let n = text.lines().count().max(1);
+                edit::run_recorded(&dir, &session, &file, 1, n, "you").map(|o| (file, o))
+            }
+        }
+    })
+    .await;
+    let (file, out) = match ran {
+        Ok(Ok(x)) => x,
+        Ok(Err(r)) => return edit_refused(&r),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    p.session = out.session.clone();
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(app, serde_json::json!({ "kind": "session" }));
+    broadcast(app, serde_json::json!({ "kind": "edits", "file": file }));
+    broadcast(app, serde_json::json!({ "kind": "file", "path": file }));
+    Json(serde_json::json!({ "file": file, "done": out.done, "samples": out.samples, "session": out.session })).into_response()
+}
+
+fn edit_error(m: String) -> crate::lang::CheckResult {
+    crate::lang::CheckResult { accepted: false, diagnostics: vec![crate::lang::Diagnostic::error("rule:edit-run", m, "write a new script", 1)], declarations: Vec::new() }
 }
 
 async fn patch_session(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<PatchRequest>) -> Response {
     guard!(app, headers);
+    let lines = match ops_to_lines(&body.ops) {
+        Ok(l) => l,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    };
+    let what = match body.title {
+        Some(title) => EditRun::New { title, source: lines.join("\n"), by: body.by.unwrap_or_else(|| "assistant".into()) },
+        None => EditRun::Hand(lines),
+    };
+    let r = run_edit(&app, what).await;
+    // older callers read the session itself
+    if r.status() != StatusCode::OK {
+        return r;
+    }
+    match app.project.read().await.as_ref() {
+        Some(p) => Json(&p.session).into_response(),
+        None => err(StatusCode::CONFLICT, "no project open"),
+    }
+}
+
+#[derive(Deserialize)]
+struct EditRunRequest {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    /// Run a script already in edits/ (written in the editor).
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    by: Option<String>,
+}
+
+async fn edits_run(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<EditRunRequest>) -> Response {
+    guard!(app, headers);
+    if let Some(file) = body.file {
+        let file = file.replace('\\', "/");
+        if !file.starts_with("edits/") || !file.ends_with(".edit") || file.contains("..") {
+            return err(StatusCode::BAD_REQUEST, "run a script in edits/ (edits/<name>.edit)");
+        }
+        return run_edit(&app, EditRun::File(file)).await;
+    }
+    let Some(source) = body.source else { return err(StatusCode::BAD_REQUEST, "give the script's source or its file") };
+    let title = body.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "edit".into());
+    let by = match body.by.as_deref() {
+        Some("assistant") => "assistant",
+        _ => "you",
+    };
+    run_edit(&app, EditRun::New { title, source, by: by.into() }).await
+}
+
+#[derive(Deserialize)]
+struct EditHandRequest {
+    lines: Vec<String>,
+}
+
+async fn edits_hand(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<EditHandRequest>) -> Response {
+    guard!(app, headers);
+    if body.lines.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "no lines");
+    }
+    run_edit(&app, EditRun::Hand(body.lines)).await
+}
+
+async fn edits_check(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<PlanRequest>) -> Response {
+    guard!(app, headers);
+    let (session, dir) = match app.project.read().await.as_ref() {
+        Some(p) => (p.session.clone(), p.dir.clone()),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    let r = tokio::task::spawn_blocking(move || {
+        let (out, res) = crate::daw::edit::dry_run(&body.source, &session, &dir);
+        let done = out.map(|(o, _)| (o.done, o.samples)).unwrap_or_default();
+        serde_json::json!({ "accepted": res.accepted, "diagnostics": res.diagnostics, "declarations": [], "summary": done.0, "samples": done.1 })
+    })
+    .await;
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn edits_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let project = app.project.read().await;
+    let Some(p) = project.as_ref() else { return err(StatusCode::CONFLICT, "no project open") };
+    let j = crate::daw::edit::load_journal(&p.dir);
+    let mut files: Vec<String> = std::fs::read_dir(crate::daw::edit::edits_dir(&p.dir))
+        .map(|d| d.flatten().map(|e| format!("edits/{}", e.file_name().to_string_lossy())).filter(|f| f.ends_with(".edit")).collect())
+        .unwrap_or_default();
+    files.sort();
+    let ran: std::collections::HashSet<&str> = j.entries.iter().map(|e| e.file.as_str()).collect();
+    let unrun: Vec<&String> = files.iter().filter(|f| !ran.contains(f.as_str())).collect();
+    Json(serde_json::json!({ "entries": j.entries, "files": files, "not_run": unrun })).into_response()
+}
+
+async fn edits_undo(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
     let mut project = app.project.write().await;
     let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
-    // all or nothing: apply to a copy, keep it only if every op applied
-    let mut next = p.session.clone();
-    if let Err(e) = apply_patch(&mut next, &body.ops) {
-        return err(StatusCode::UNPROCESSABLE_ENTITY, e);
-    }
-    p.session = next;
+    let dir = p.dir.clone();
+    let r = tokio::task::spawn_blocking(move || crate::daw::edit::undo(&dir)).await;
+    let (session, entry) = match r {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => return err(StatusCode::CONFLICT, e),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    p.session = session;
     if let Err(e) = p.save() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     broadcast(&app, serde_json::json!({ "kind": "session" }));
-    Json(&p.session).into_response()
+    broadcast(&app, serde_json::json!({ "kind": "edits", "file": entry.file }));
+    broadcast(&app, serde_json::json!({ "kind": "file", "path": entry.file }));
+    Json(serde_json::json!({ "undone": entry, "session": p.session })).into_response()
+}
+
+/// Rebuild the session from the journal and compare it with the one open.
+async fn edits_replay(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let (session, dir) = match app.project.read().await.as_ref() {
+        Some(p) => (p.session.clone(), p.dir.clone()),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    let r = tokio::task::spawn_blocking(move || {
+        use crate::daw::edit::{replay, session_bytes};
+        replay(&dir, false).map(|(s, matched)| (session_bytes(&s) == session_bytes(&session), matched))
+    })
+    .await;
+    match r {
+        Ok(Ok((same, matched))) => Json(serde_json::json!({
+            "reproduced": same,
+            "entries": matched.len(),
+            "differs_at": matched.iter().position(|m| !m).map(|i| i + 1),
+        }))
+        .into_response(),
+        Ok(Err(e)) => Json(serde_json::json!({ "reproduced": false, "error": e })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Keep a whole-session change the kernel made in the journal.
+fn journal_kernel_change(p: &Project, title: &str) {
+    if let Err(e) = crate::daw::edit::record_snapshot(&p.dir, &p.session, title) {
+        eprintln!("edits: could not record {title}: {e}");
+    }
 }
 
 // ── arrangement and tags ───────────────────────────────────────────────
@@ -938,7 +1116,7 @@ fn spawn_arrange(app: Arc<App>) -> bool {
                         }
                         p.session.tracks = tracks;
                         p.session.sections = arranged.sections.clone();
-                        if let Err(e) = p.save() {
+                        if let Err(e) = p.save().map(|_| journal_kernel_change(p, "arranged")) {
                             broadcast(&app, serde_json::json!({ "kind": "arrange", "state": "failed", "error": e }));
                         }
                     }
@@ -1423,6 +1601,7 @@ async fn match_example(State(app): State<Arc<App>>, headers: HeaderMap, Json(bod
             "distance_before": d0,
             "distance_after": d1,
             "ops": proposal.ops,
+            "edit": serde_json::from_value::<Vec<PatchOp>>(serde_json::Value::Array(proposal.ops.clone())).ok().and_then(|o| ops_to_lines(&o).ok()).unwrap_or_default(),
             "notes": notes,
             "audition": {
                 "name": format!("{} against {}", body.target, what),
@@ -2050,6 +2229,7 @@ async fn set_reference(State(app): State<Arc<App>>, headers: HeaderMap, Json(bod
     if let Err(e) = p.save() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    journal_kernel_change(p, "reference set");
     broadcast(&app, serde_json::json!({ "kind": "session" }));
     Json(serde_json::json!({ "ok": true })).into_response()
 }
@@ -2335,22 +2515,28 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_applies_whole_or_not_at_all() {
-        let mut s = session();
+    fn a_patch_becomes_edit_lines_that_run_whole_or_not_at_all() {
+        let s = session();
         let ops: Vec<PatchOp> = serde_json::from_str(
             r#"[{"op":"set","target":"track:kick","field":"gain_db","value":-3},
                 {"op":"insert","target":"bus:drums","effect":{"type":"compressor","ratio":2}},
-                {"op":"insert","target":"master","effect":{"type":"limiter"}}]"#,
+                {"op":"insert","target":"master","effect":{"type":"limiter"}},
+                {"op":"set","target":"track:kick","field":"mute","value":true}]"#,
         )
         .unwrap();
-        apply_patch(&mut s, &ops).unwrap();
-        assert_eq!(s.tracks[0].strip.gain_db, -3.0);
-        assert_eq!(s.buses[0].strip.inserts.len(), 1);
-        assert!(matches!(s.master.inserts[0].effect, Effect::Limiter(_)));
+        let lines = ops_to_lines(&ops).unwrap();
+        assert_eq!(lines, vec!["track kick: gain = -3", "bus drums: insert compressor ratio 2", "master: insert limiter", "track kick: mute"]);
+        let (out, res) = crate::daw::edit::dry_run(&lines.join("\n"), &s, &std::env::temp_dir());
+        assert!(res.accepted, "{:?}", res.diagnostics);
+        let n = out.unwrap().0.session;
+        assert_eq!(n.tracks[0].strip.gain_db, -3.0);
+        assert_eq!(n.buses[0].strip.inserts.len(), 1);
+        assert!(matches!(n.master.inserts[0].effect, Effect::Limiter(_)));
 
         let bad: Vec<PatchOp> =
             serde_json::from_str(r#"[{"op":"set","target":"track:nobody","field":"gain_db","value":1}]"#).unwrap();
-        assert!(apply_patch(&mut s.clone(), &bad).is_err());
+        let lines = ops_to_lines(&bad).unwrap();
+        assert!(!crate::daw::edit::check(&lines.join("\n"), &s, &std::env::temp_dir()).accepted);
     }
 
     #[test]
@@ -2456,6 +2642,7 @@ async fn pad_print(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Qu
     if let Err(e) = p.save() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    journal_kernel_change(p, "pad take printed");
     broadcast(&app, serde_json::json!({ "kind": "session" }));
     broadcast(&app, serde_json::json!({ "kind": "file" }));
     Json(serde_json::json!({ "print": report, "session": p.session })).into_response()
@@ -2476,6 +2663,7 @@ async fn pad_undo(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if let Err(e) = p.save() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    journal_kernel_change(p, "pad take undone");
     broadcast(&app, serde_json::json!({ "kind": "session" }));
     Json(serde_json::json!({ "undone": entry, "session": p.session })).into_response()
 }
@@ -2596,6 +2784,7 @@ async fn pad_take(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): J
     if let Err(e) = p.save() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    journal_kernel_change(p, "take printed");
     let rel = path.strip_prefix(&dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
     broadcast(&app, serde_json::json!({ "kind": "session" }));
     broadcast(&app, serde_json::json!({ "kind": "file", "path": rel }));
@@ -2647,6 +2836,7 @@ async fn sangoma_print(State(app): State<Arc<App>>, headers: HeaderMap, Json(bod
     if let Err(e) = p.save() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    journal_kernel_change(p, "sangoma printed");
     broadcast(&app, serde_json::json!({ "kind": "session" }));
     Json(serde_json::json!({ "print": report, "session": p.session, "construct": c.name })).into_response()
 }

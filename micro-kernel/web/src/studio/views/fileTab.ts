@@ -46,6 +46,15 @@ export class FileTab implements Tab {
         button('Play plan', () => void FileTab.playPlan?.(this.path, this.source), { icon: 'play', cls: 'btn small primary', title: 'Render every pass and play them in order (Ctrl+Enter)' }),
       );
     }
+    if (this.language === 'edit') {
+      this.toolbar.append(
+        button('Run edit', () => void this.runEdit(), { icon: 'run', cls: 'btn small primary', title: 'Save and run this script on the session (Ctrl+Enter); it is recorded in the journal and cannot change after' }),
+      );
+      // a script that has run is part of the journal: it stays as it ran
+      void store.api.edits().then((j) => {
+        if (j.entries.some((e) => e.file === path)) this.markRan();
+      }).catch(() => undefined);
+    }
     if (this.language === 'sangoma' || this.language === 'mishima') {
       this.toolbar.append(
         button('Run', () => void this.run(), { icon: 'run', cls: 'btn small', title: 'Run on the kernel: commit the program to the graph' }),
@@ -63,6 +72,10 @@ export class FileTab implements Tab {
       if (this.language === 'plan' && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         void FileTab.playPlan?.(this.path, this.source);
+      }
+      if (this.language === 'edit' && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        void this.runEdit();
       }
     });
     this.editor = monaco.editor.create(host, {
@@ -120,15 +133,21 @@ export class FileTab implements Tab {
   }
 
   private schedule(ms = 350) {
-    if (this.language !== 'sangoma' && this.language !== 'mishima' && this.language !== 'plan') return;
+    if (this.language !== 'sangoma' && this.language !== 'mishima' && this.language !== 'plan' && this.language !== 'edit') return;
+    if (this.ran) return;
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => void this.check(), ms);
   }
 
   private async check() {
-    const lang = this.language as 'sangoma' | 'mishima' | 'plan';
+    const lang = this.language as 'sangoma' | 'mishima' | 'plan' | 'edit';
     try {
-      const r = lang === 'plan' ? await this.store.api.checkPlan(this.source) : await this.store.api.check(lang, this.source);
+      const r =
+        lang === 'plan'
+          ? await this.store.api.checkPlan(this.source)
+          : lang === 'edit'
+            ? await this.store.api.checkEdit(this.source)
+            : await this.store.api.check(lang, this.source);
       const markers = r.diagnostics.map((d) => ({
         severity: d.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
         message: `${d.message}\nremedy: ${d.remedy}`,
@@ -143,17 +162,46 @@ export class FileTab implements Tab {
       this.store.setDiagnostics(this.path, r.diagnostics);
       const errors = r.diagnostics.filter((d) => d.severity === 'error').length;
       const warnings = r.diagnostics.length - errors;
-      const plan = 'summary' in r ? (r as unknown as { summary: string[]; seconds: number }) : null;
+      const plan = lang === 'plan' && 'summary' in r ? (r as unknown as { summary: string[]; seconds: number }) : null;
+      const edit = lang === 'edit' && 'summary' in r ? (r as unknown as { summary: string[] }) : null;
+      this.status.title = (plan ?? edit)?.summary.join('\n') ?? '';
       this.status.textContent = r.accepted
-        ? `${plan ? `${plan.summary.length} pass${plan.summary.length === 1 ? '' : 'es'}, ${Math.round(plan.seconds)} s of listening · ` : ''}${
+        ? `${plan ? `${plan.summary.length} pass${plan.summary.length === 1 ? '' : 'es'}, ${Math.round(plan.seconds)} s of listening · ` : ''}${edit ? `would make ${edit.summary.length} change${edit.summary.length === 1 ? '' : 's'} · ` : ''}${
             warnings ? `accepted · ${warnings} warning${warnings > 1 ? 's' : ''}` : 'accepted'
           }`
         : `refused · ${errors} error${errors !== 1 ? 's' : ''}`;
-      this.status.title = plan?.summary.join('\n') ?? '';
       this.status.className = `file-status ${r.accepted ? 'ok' : 'bad'}`;
     } catch (e) {
       this.status.textContent = `checker unreachable: ${(e as Error).message}`;
       this.status.className = 'file-status bad';
+    }
+  }
+
+  /** Whether this script has run: then it is read-only. */
+  private ran = false;
+
+  private markRan() {
+    this.ran = true;
+    this.editor.updateOptions({ readOnly: true });
+    monaco.editor.setModelMarkers(this.model, 'kernel', []);
+    this.status.textContent = 'ran · in the journal, read-only (write a new script to change more)';
+    this.status.className = 'file-status ok';
+  }
+
+  /** Save the script, then run it on the session. */
+  private async runEdit() {
+    if (this.ran) return void this.store.say(`${this.path} has already run; write a new script (Explorer: New edit script)`, 'warn');
+    await this.save();
+    if (this.dirty) return;
+    try {
+      const run = await this.store.api.runEditFile(this.path);
+      this.store.session = run.session;
+      this.store.emit('session');
+      this.markRan();
+      this.store.say(`ran ${run.file}: ${run.done.join('; ')}`);
+    } catch (e) {
+      this.store.say(`${this.path}: ${(e as Error).message}`, 'error');
+      void this.check();
     }
   }
 

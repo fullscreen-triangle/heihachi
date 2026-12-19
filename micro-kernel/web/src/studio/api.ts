@@ -188,6 +188,8 @@ export interface MatchReport {
   distance_before: number;
   distance_after: number;
   ops: PatchOp[];
+  /** The proposal as edit-script lines. */
+  edit: string[];
   notes: string[];
   audition: import('./plan').PlanReport;
   seconds: number;
@@ -304,6 +306,24 @@ export interface Info {
   rendering: boolean;
 }
 
+/** One run of an edit script: which file, what each line did. */
+export interface EditRun {
+  file: string;
+  done: string[];
+  samples: [string, number][];
+  session: Session;
+}
+
+export interface JournalEntry {
+  file: string;
+  from: number;
+  to: number;
+  sha: string;
+  by: string;
+  at: string;
+  after: string;
+}
+
 export type PatchOp =
   | { op: 'set'; target: string; field: 'gain_db' | 'pan' | 'mute' | 'solo'; value: number | boolean }
   | { op: 'insert'; target: string; effect: Insert; index?: number }
@@ -408,7 +428,18 @@ export class Api {
   readFile = (path: string) => this.get<{ source: string }>(`/api/app/file?path=${encodeURIComponent(path)}`);
   writeFile = (path: string, source: string) => this.put('/api/app/file', { path, source });
   session = () => this.get<Session>('/api/app/session');
-  patch = (ops: PatchOp[]) => this.post<Session>('/api/app/session/patch', { ops });
+  /** Mix changes as patch ops: the kernel writes them as edit lines and runs them. */
+  patch = (ops: PatchOp[], title?: string, by?: 'you' | 'assistant') => this.post<Session>('/api/app/session/patch', { ops, title, by });
+  /** Run a new edit script (edits/NNNN-<title>.edit). */
+  runEdit = (source: string, title: string, by: 'you' | 'assistant' = 'you') => this.post<EditRun>('/api/app/edits/run', { source, title, by });
+  /** Run a script already written in edits/. */
+  runEditFile = (file: string) => this.post<EditRun>('/api/app/edits/run', { file });
+  /** Lines for the running "by hand" script: one per gesture. */
+  hand = (lines: string[]) => this.post<EditRun>('/api/app/edits/hand', { lines });
+  checkEdit = (source: string) => this.post<CheckResult & { summary: string[]; samples: [string, number][] }>('/api/app/edits/check', { source });
+  edits = () => this.get<{ entries: JournalEntry[]; files: string[]; not_run: string[] }>('/api/app/edits');
+  undoEdit = () => this.post<{ undone: JournalEntry; session: Session }>('/api/app/edits/undo', {});
+  replayEdits = () => this.post<{ reproduced: boolean; entries?: number; differs_at?: number | null; error?: string }>('/api/app/edits/replay', {});
   render = (keep: 'master' | 'buses' | 'all') => this.post<{ revision: string }>('/api/app/render', { keep });
   renders = () => this.get<RenderReport[]>('/api/app/renders');
   margins = () => this.get<{ revision: string; margins: Margin[] } | Margin[]>('/api/app/margins');

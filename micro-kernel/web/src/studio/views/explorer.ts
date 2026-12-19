@@ -91,6 +91,22 @@ export function explorer(store: Store, hooks: ExplorerHooks): SideView {
     });
   };
 
+  /** A new edit script: written here, run from the editor (Ctrl+Enter). */
+  const newEdit = () => {
+    const title = prompt('New edit script: what will it do?', 'bass louder in the drop');
+    if (!title) return;
+    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'edit';
+    const path = `edits/draft-${slug}.edit`;
+    const p = store.pointer;
+    const hint = p?.tracks?.length ? `-- you pointed at: ${p.label}\n-- track ${p.tracks[0]}: gain +1\n` : '-- track <id>: gain = -2\n-- clip <track> at bar 33: move to bar 49\n-- sample stab = reference bar 33 to bar 33.5\n';
+    const body = `edit ${title}\n-- the session changes only through scripts like this one: Run edit (Ctrl+Enter) runs it whole or not at all\n${hint}`;
+    void store.api.writeFile(path, body).then(async () => {
+      open.add('edits');
+      await store.loadTree();
+      hooks.openFile(path);
+    });
+  };
+
   const newFile = (dir: 'sangoma' | 'mishima') => {
     const ext = dir === 'sangoma' ? 'sgn' : 'mma';
     const name = prompt(`New ${dir} file (in ${dir}/):`, `untitled.${ext}`);
@@ -116,6 +132,7 @@ export function explorer(store: Store, hooks: ExplorerHooks): SideView {
       button('', () => newFile('sangoma'), { cls: 'icon-btn', icon: 'plus', title: 'New .sgn (targets)' }),
       button('', () => newFile('mishima'), { cls: 'icon-btn', icon: 'sgn', title: 'New .mma (search)' }),
       button('', () => newPlan(), { cls: 'icon-btn', icon: 'play', title: 'New plan: a loop with changes, pass after pass (from what you point at in the arrangement)' }),
+      button('', () => newEdit(), { cls: 'icon-btn', icon: 'cut', title: 'New edit script: a change to the session, written down and run (every change is one)' }),
       button('', () => void store.loadTree(), { cls: 'icon-btn', icon: 'refresh', title: 'Refresh' }),
     ],
   };

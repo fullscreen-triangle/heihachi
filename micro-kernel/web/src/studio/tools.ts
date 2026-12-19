@@ -5,7 +5,7 @@
  * unless they have allowed changes.
  */
 
-import type { Measurement, PatchOp, RenderReport, TreeNode } from './api';
+import type { Measurement, RenderReport, TreeNode } from './api';
 import type { Player } from './player';
 import type { Store } from './store';
 
@@ -23,7 +23,7 @@ export interface ToolHost {
 }
 
 /** Whether a tool changes the project, and so needs approval. */
-export const CHANGES = new Set(['write_file', 'patch_session', 'tag']);
+export const CHANGES = new Set(['write_file', 'write_edit', 'undo_edit', 'tag']);
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
@@ -53,23 +53,6 @@ function renderSummary(r: RenderReport) {
       .map((m) => `${m.file}:${m.construct}.${m.target} ${m.relation} ${m.bound} → ${m.value === null ? '—' : r3(m.value)}, margin ${m.margin === null ? '—' : r3(m.margin)} ±${m.floor}, ${m.state}`),
     notes: r.notes,
   };
-}
-
-function describeOps(ops: PatchOp[]): string {
-  return ops
-    .map((o) => {
-      switch (o.op) {
-        case 'set':
-          return `${o.target}: ${o.field} → ${JSON.stringify(o.value)}`;
-        case 'insert':
-          return `${o.target}: add ${JSON.stringify(o.effect)}${o.index !== undefined ? ` at ${o.index}` : ''}`;
-        case 'update_insert':
-          return `${o.target}: insert ${o.index} → ${JSON.stringify(o.effect)}`;
-        case 'remove_insert':
-          return `${o.target}: remove insert ${o.index}`;
-      }
-    })
-    .join('\n');
 }
 
 async function waitForRender(store: Store, revision: string): Promise<RenderReport> {
@@ -223,7 +206,9 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
     case 'read_file':
       return (await api.readFile(String(args.path))).source;
     case 'check_program':
-      return args.language === 'plan' ? api.checkPlan(String(args.source)) : api.check(args.language as 'sangoma' | 'mishima', String(args.source));
+      if (args.language === 'plan') return api.checkPlan(String(args.source));
+      if (args.language === 'edit') return api.checkEdit(String(args.source));
+      return api.check(args.language as 'sangoma' | 'mishima', String(args.source));
     case 'list_examples': {
       const exs = await api.examples();
       return exs.map((e) => {
@@ -261,7 +246,7 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
           .filter((b) => b.hz >= 40 && b.hz <= 12500)
           .sort((a, b) => Math.abs(b.db) - Math.abs(a.db))
           .slice(0, 6),
-        proposal_ops: rep.ops,
+        proposal_edit: rep.edit.join('\n'),
         notes: rep.notes,
         audition: args.audition === false ? 'not played' : 'playing: the reference, yours, yours with the proposal, the whole mix with it',
       };
@@ -306,14 +291,38 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
       if (path.startsWith('sangoma/')) await store.loadMargins();
       return { written: true, check };
     }
-    case 'patch_session': {
-      const ops = (args.ops ?? []) as PatchOp[];
-      if (!(await host.approve(`Change the mix (${ops.length} change${ops.length === 1 ? '' : 's'})`, describeOps(ops)))) {
-        return { applied: false, reason: 'the user declined' };
+    case 'write_edit': {
+      const title = String(args.title ?? 'edit').trim() || 'edit';
+      const source = String(args.source ?? '');
+      // the kernel checks it first: a refused script never reaches the user
+      const check = await api.checkEdit(source);
+      if (!check.accepted) {
+        return { ran: false, refused: check.diagnostics.filter((d) => d.severity === 'error').map((d) => `line ${d.line}: ${d.message} (${d.remedy})`) };
       }
-      store.session = await api.patch(ops);
+      const box = document.createElement('div');
+      const pre = document.createElement('pre');
+      pre.textContent = source;
+      const what = document.createElement('div');
+      what.className = 'muted';
+      what.textContent = check.summary.join(' · ');
+      box.append(pre, what);
+      if (!(await host.approve(`Run edit: ${title}`, box))) return { ran: false, reason: 'the user declined' };
+      const run = await api.runEdit(source, title, 'assistant');
+      store.session = run.session;
       store.emit('session');
-      return { applied: true, note: 'render to hear and measure the change' };
+      await store.loadTree();
+      return { ran: true, file: run.file, done: run.done, samples: run.samples.map(([n, f]) => `samples/${n}.wav (${r3(f / run.session.sample_rate)} s)`), note: 'render to hear and measure the change' };
+    }
+    case 'undo_edit': {
+      const { entries } = await api.edits();
+      const last = entries[entries.length - 1];
+      if (!last) return { undone: false, reason: 'nothing to undo' };
+      const said = last.file.endsWith('.json') ? `${last.file} (a change the kernel made)` : `${last.file} lines ${last.from}–${last.to}`;
+      if (!(await host.approve('Undo the last edit', `Take back ${said}.`))) return { undone: false, reason: 'the user declined' };
+      const r = await api.undoEdit();
+      store.session = r.session;
+      store.emit('session');
+      return { undone: true, entry: r.undone };
     }
     case 'render': {
       const keep = (args.keep as 'master' | 'buses' | 'all') ?? 'buses';

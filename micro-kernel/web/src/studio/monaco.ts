@@ -68,6 +68,73 @@ export function setPlanContext(tracks: { id: string; name: string }[], buses: st
   planContext.buses = buses;
 }
 
+/** Edit scripts: the only way the session changes (daemon/src/daw/edit.rs). */
+const EDIT_KEYWORDS = ['edit', 'track', 'bus', 'master', 'clip', 'clips', 'sample', 'slice', 'at', 'to', 'by', 'gain', 'pan', 'mute', 'unmute', 'solo', 'unsolo', 'insert', 'replace', 'with', 'set', 'remove', 'move', 'start', 'end', 'length', 'copy', 'times', 'split', 'delete', 'add', 'source', 'every', 'until', 'reference', 'example', 'file', 'hit', 'hits', 'fade', 'bar', 'bars', 'beat', 'beats', 'frame', 'frames'];
+const EDIT_SNIPPETS: [string, string, string][] = [
+  ['track gain', 'track ${1:id}: gain = ${2:-2}', 'set a track\'s gain (or `gain +1.5` to nudge)'],
+  ['clip move', 'clip ${1:track} at bar ${2:33}: move to bar ${3:49}', 'move the clip playing at a moment'],
+  ['clip trim', 'clip ${1:track} at bar ${2:33}: end at bar ${3:35}', 'trim a clip (`start at` trims its head)'],
+  ['clip copy', 'clip ${1:track} at bar ${2:33}: copy to bar ${3:49} times ${4:2}', 'copy a clip, once or several times'],
+  ['clip split', 'clip ${1:track} at bar ${2:33}: split at bar ${3:34}', 'split a clip in two'],
+  ['clips add', 'clips ${1:track}: add length ${2:1 beat} at bar ${3:9} every ${4:1 beat} until bar ${5:10}', 'place clips of the track\'s file'],
+  ['sample reference', 'sample ${1:name} = reference bar ${2:33} to bar ${3:34}', 'cut a sample from the project\'s reference (song time)'],
+  ['sample example', 'sample ${1:name} = example ${2:slug} ${3:0:12} to ${4:0:16}', 'cut a sample from an example'],
+  ['sample file', 'sample ${1:name} = file "${2:C:/path/to/audio.wav}" ${3:0s} to ${4:2s}', 'cut a sample from any audio file'],
+  ['sample hit', 'sample ${1:name} = example ${2:slug} hit ${3:kick} ${4:1}', 'cut a marked hit'],
+  ['slice', 'slice ${1:name} = example ${2:slug} ${3:0:12} to ${4:0:16} by hits', 'slice at hits (or `every 1 beat`)'],
+  ['track = sample', 'track ${1:id} = sample ${2:name} at bar ${3:41}, bar ${4:45}', 'a new track playing a sample'],
+];
+
+function setupEdit(): void {
+  const id = 'edit';
+  monaco.languages.register({ id, extensions: ['.edit'], aliases: ['edit script'] });
+  monaco.languages.setMonarchTokensProvider(id, {
+    keywords: EDIT_KEYWORDS,
+    effects: Object.keys(PLAN_EFFECTS),
+    tokenizer: {
+      root: [
+        [/--.*$/, 'comment'],
+        [/"[^"]*"/, 'string'],
+        [/\d+:\d+(\.\d+)?/, 'number.floor'],
+        [/[+-]?\d+(\.\d+)?(s|ms|dB|db)?\b/, 'number'],
+        [/[:;,=]/, 'operator'],
+        [/[A-Za-z_][\w-]*/, { cases: { '@keywords': 'keyword', '@effects': 'type.identifier', '@default': 'identifier' } }],
+      ],
+    },
+  } as monaco.languages.IMonarchLanguage);
+  monaco.languages.setLanguageConfiguration(id, { comments: { lineComment: '--' }, autoClosingPairs: [{ open: '"', close: '"' }, { open: '[', close: ']' }] });
+  monaco.languages.registerCompletionItemProvider(id, {
+    provideCompletionItems(model, position) {
+      const word = model.getWordUntilPosition(position);
+      const range = new monaco.Range(position.lineNumber, word.startColumn, position.lineNumber, word.endColumn);
+      const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+      const K = monaco.languages.CompletionItemKind;
+      const items: monaco.languages.CompletionItem[] = [];
+      const fx = Object.keys(PLAN_EFFECTS).find((e) => new RegExp(`insert\\s+${e}\\b|with\\s+${e}\\b`).test(before));
+      if (fx) {
+        for (const [p, doc] of PLAN_EFFECTS[fx]) items.push({ label: p, kind: K.Property, insertText: `${p} \${1:0}`, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, detail: fx, documentation: doc, range });
+        return { suggestions: items };
+      }
+      if (/\binsert\s+\w*$/.test(before) || /\bwith\s+\w*$/.test(before)) {
+        for (const e of Object.keys(PLAN_EFFECTS)) items.push({ label: e, kind: K.Function, insertText: e, detail: 'effect', documentation: PLAN_EFFECTS[e].map((x) => x[0]).join(', '), range });
+        return { suggestions: items };
+      }
+      if (/^\s*(track|clip|clips)\s+\w*$/.test(before)) {
+        for (const t of planContext.tracks) items.push({ label: t.id, kind: K.Variable, insertText: t.id, detail: t.name, range });
+        return { suggestions: items };
+      }
+      if (/^\s*bus\s+\w*$/.test(before)) {
+        for (const b of planContext.buses) items.push({ label: b, kind: K.Variable, insertText: b, range });
+        return { suggestions: items };
+      }
+      if (/^\s*\w*$/.test(before)) {
+        for (const [label, text, doc] of EDIT_SNIPPETS) items.push({ label, kind: K.Snippet, insertText: text, documentation: doc, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, range });
+      }
+      return { suggestions: items };
+    },
+  });
+}
+
 function setupPlan(): void {
   const id = 'plan';
   monaco.languages.register({ id, extensions: ['.plan'], aliases: ['plan'] });
@@ -152,6 +219,7 @@ export function setupLanguages(): void {
   if (registered) return;
   registered = true;
   setupPlan();
+  setupEdit();
   for (const [id, ext, kw] of [
     ['sangoma', '.sgn', SANGOMA],
     ['mishima', '.mma', MISHIMA],
@@ -254,6 +322,7 @@ export function languageOf(path: string): string {
   if (path.endsWith('.mma')) return 'mishima';
   if (path.endsWith('.mix')) return 'mix';
   if (path.endsWith('.plan')) return 'plan';
+  if (path.endsWith('.edit')) return 'edit';
   if (path.endsWith('.json')) return 'json';
   if (path.endsWith('.md')) return 'markdown';
   return 'plaintext';

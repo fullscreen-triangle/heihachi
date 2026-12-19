@@ -16,6 +16,7 @@ import type { PlanPlayer } from '../plan';
 import type { Player } from '../player';
 import type { Store } from '../store';
 import { button, type Tab } from '../workbench';
+import { freeId, posWord, secWord, slugName } from '../editwords';
 
 const RULER = 18;
 const WAVE = 130;
@@ -397,7 +398,7 @@ export class ExamplesTab implements Tab {
         ex.hits.splice(this.sel.hit!, 1);
         this.sel = {};
         this.changed();
-      }, { cls: 'btn tiny' })]));
+      }, { cls: 'btn tiny' }), button('Sample this hit', () => void this.sampleHit(h), { cls: 'btn tiny', icon: 'cut', title: 'Cut this hit (up to the next one) into samples/ and place it on a new track at the playhead' })]));
     }
     const r = this.region();
     if (!r) {
@@ -434,12 +435,102 @@ export class ExamplesTab implements Tab {
         button('Play loop', () => this.play(r.start, [r.start, r.end]), { cls: 'btn small', icon: 'play' }),
         button('Find hits', () => void this.findHits(r), { cls: 'btn small', title: 'Suggest kick, snare and hat hits in this region' }),
         button('Match my mix to this…', () => this.matchForm(r), { cls: 'btn small primary' }),
+        button('Make samples…', () => this.sampleForm(r), { cls: 'btn small', icon: 'cut', title: 'Cut this region into a sample, or slice it by its hits or by beats' }),
         el('span', { class: 'grow' }),
         button('Delete region', () => {
           ex.regions = ex.regions.filter((x) => x.id !== r.id);
           this.sel = {};
           this.changed();
         }, { cls: 'btn tiny' }),
+      ]),
+    );
+  }
+
+  // ── samples: edit-script lines the kernel runs ──────────────────────
+
+  /** Run sample lines as a script of their own, then say what they made. */
+  private async runSamples(lines: string[], title: string): Promise<boolean> {
+    try {
+      await this.flush();
+      const run = await this.store.api.runEdit(lines.join('\n'), title);
+      this.store.session = run.session;
+      this.store.emit('session');
+      void this.store.loadTree();
+      this.store.say(`${run.file}: ${run.done.join('; ')}`);
+      return true;
+    } catch (e) {
+      this.store.say(`samples: ${(e as Error).message}`, 'error');
+      return false;
+    }
+  }
+
+  /** Where new sample tracks start: the playhead, on the beat. */
+  private placeWord(): string {
+    const s = this.store.session!;
+    const bf = ((4 * 60) / s.tempo) * s.sample_rate;
+    const beat = bf / 4;
+    return posWord(Math.round(Math.round((this.store.playhead * s.sample_rate) / beat) * beat), bf);
+  }
+
+  private async sampleHit(h: Example['hits'][number]) {
+    const ex = this.ex;
+    const s = this.store.session;
+    if (!ex || !s) return;
+    // the kernel counts marked hits of the label in time order (all of them when none is marked)
+    const marked = ex.hits.filter((x) => x.label === h.label && !x.suggested);
+    const pool = (marked.length ? marked : ex.hits.filter((x) => x.label === h.label)).sort((a, b) => a.t - b.t);
+    const n = pool.indexOf(h) + 1;
+    if (n < 1) return void this.store.say('keep the suggested hits first (Keep suggestions), then sample one', 'warn');
+    const name = slugName(`${ex.slug}-${h.label}-${n}`);
+    const id = freeId(name, s.tracks.map((t) => t.id));
+    await this.runSamples([`sample ${name} = example ${ex.slug} hit ${h.label} ${n}`, `track ${id} = sample ${name} at ${this.placeWord()}`], `sample ${h.label} from ${ex.slug}`);
+  }
+
+  private sampleForm(r: ExRegion) {
+    const s = this.store.session;
+    const ex = this.ex;
+    if (!s || !ex) return;
+    clear(this.result);
+    const name = el('input', { class: 'input narrow', value: slugName(`${ex.slug}-${r.label}`) }) as HTMLInputElement;
+    const how = el('select', {}) as HTMLSelectElement;
+    how.append(el('option', { value: 'one' }, ['one sample, the whole region']));
+    const inRegion = ex.hits.filter((h) => h.t >= r.start && h.t < r.end);
+    const labels = [...new Set(inRegion.map((h) => h.label))];
+    how.append(el('option', { value: 'hits' }, [inRegion.length ? `slices at its ${inRegion.length} hits` : 'slices at the onsets the kernel finds']));
+    for (const l of labels) how.append(el('option', { value: `hits ${l}` }, [`slices at its ${l} hits`]));
+    how.append(el('option', { value: 'every 1 beat' }, ['slices every beat (session tempo)']), el('option', { value: 'every 1 bar' }, ['slices every bar']));
+    const place = el('input', { type: 'checkbox' }) as HTMLInputElement;
+    place.checked = true;
+    const script = el('pre', { class: 'ex-script' });
+    const lines = () => {
+      const n = slugName(name.value);
+      const range = `example ${ex.slug} ${secWord(r.start)} to ${secWord(r.end)}`;
+      if (how.value === 'one') {
+        const out = [`sample ${n} = ${range}`];
+        if (place.checked) out.push(`track ${freeId(n, s.tracks.map((t) => t.id))} = sample ${n} at ${this.placeWord()}`);
+        return out;
+      }
+      const by = how.value.startsWith('hits') ? `by ${how.value}` : how.value;
+      return [`slice ${n} = ${range} ${by}`];
+    };
+    const show = () => {
+      place.disabled = how.value !== 'one';
+      script.textContent = lines().join('\n');
+    };
+    for (const x of [name, how, place]) x.addEventListener('input', show);
+    how.addEventListener('change', show);
+    show();
+    const go = button('Cut', async () => {
+      go.setAttribute('disabled', '');
+      const ok = await this.runSamples(lines(), `samples from ${ex.slug} ${r.label}`);
+      go.removeAttribute('disabled');
+      if (ok && how.value !== 'one') this.store.say('the slices are in samples/: place one with `track <id> = sample <name>-1 at bar N` (or ask the assistant)');
+    }, { cls: 'btn small primary', icon: 'cut' });
+    this.result.append(
+      el('div', { class: 'ex-match' }, [
+        el('div', { class: 'ex-row' }, [el('b', {}, ['Samples']), 'name', name, how, el('label', { class: 'as-allow', title: 'Place the sample on a new track at the playhead' }, [place, 'place at the playhead']), go]),
+        el('div', { class: 'muted small' }, ['This edit script runs; it is kept in edits/ so the same samples can be cut again, byte for byte:']),
+        script,
       ]),
     );
   }
@@ -599,11 +690,13 @@ export class ExamplesTab implements Tab {
   }
 
   private async apply(rep: MatchReport) {
-    if (!confirm(`Add ${rep.ops.length} insert${rep.ops.length === 1 ? '' : 's'} to ${rep.target}?`)) return;
+    const script = rep.edit.join('\n');
+    if (!confirm(`Run this edit?\n\n${script}`)) return;
     try {
-      this.store.session = await this.store.api.patch(rep.ops);
+      const run = await this.store.api.runEdit(script, `match ${rep.target.replace(':', ' ')} to ${rep.example}`);
+      this.store.session = run.session;
       this.store.emit('session');
-      this.store.say(`applied the match to ${rep.target}: ${rep.ops.length} insert${rep.ops.length === 1 ? '' : 's'}; render (F5) to hear the whole song`);
+      this.store.say(`ran ${run.file}: ${run.done.join('; ')}; render (F5) to hear the whole song`);
     } catch (e) {
       this.store.say(`apply: ${(e as Error).message}`, 'error');
     }

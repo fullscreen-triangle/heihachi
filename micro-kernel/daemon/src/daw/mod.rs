@@ -16,6 +16,7 @@
 pub mod arrange;
 pub mod construct;
 pub mod dsp;
+pub mod edit;
 pub mod examples;
 pub mod import;
 pub mod pad;

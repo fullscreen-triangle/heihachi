@@ -60,7 +60,8 @@ const TOOL_LABEL: Record<string, (a: Record<string, unknown>) => string> = {
   read_file: (a) => `reading ${a.path}`,
   check_program: (a) => `checking a ${a.language} program`,
   write_file: (a) => `writing ${a.path}`,
-  patch_session: (a) => `changing the mix (${(a.ops as unknown[] | undefined)?.length ?? 0} changes)`,
+  write_edit: (a) => `writing the edit "${a.title}"`,
+  undo_edit: () => 'undoing the last edit',
   render: () => 'rendering and measuring the mix',
   get_measurements: (a) => `reading the measurements${a.revision ? ` of ${a.revision}` : ''}`,
   get_margins: () => 'reading the margins',
@@ -467,7 +468,35 @@ export class ChatTab implements Tab {
           }),
         );
       });
+    } else if (lang === 'edit') {
+      // an edit script: checked here, run with one click (it becomes edits/NNNN-<title>.edit)
+      const title = (info.match(/title=("([^"]*)"|\S+)/)?.[2] ?? info.match(/title=(\S+)/)?.[1] ?? 'assistant edit').replace(/-/g, ' ');
+      const state = el('span', { class: 'as-check muted' }, ['checking…']);
+      head.append(state);
+      void this.store.api.checkEdit(code).then((r) => {
+        if (!r.accepted) {
+          const e = r.diagnostics.find((d) => d.severity === 'error');
+          state.textContent = `refused: line ${e?.line}: ${e?.message}`;
+          state.className = 'as-check bad';
+          return;
+        }
+        state.textContent = r.summary.join(' · ');
+        state.className = 'as-check ok';
+        const run = button('Run this edit', async () => {
+          try {
+            const out = await this.store.api.runEdit(code, title, 'assistant');
+            this.store.session = out.session;
+            this.store.emit('session');
+            void this.store.loadTree();
+            run.replaceWith(el('span', { class: 'as-check ok' }, [`ran as ${out.file}: render (F5) to hear and measure it`]));
+          } catch (e) {
+            run.replaceWith(el('span', { class: 'as-check bad' }, [`refused: ${(e as Error).message}`]));
+          }
+        }, { cls: 'btn tiny primary' });
+        head.append(run);
+      });
     } else if (lang === 'session-patch') {
+      // older answers: the kernel turns the ops into an edit script of their own
       let ops: PatchOp[] | null = null;
       try {
         ops = JSON.parse(code);
@@ -475,11 +504,11 @@ export class ChatTab implements Tab {
         head.append(el('span', { class: 'as-check bad' }, ['not valid JSON']));
       }
       if (ops) {
-        const apply = button(`Apply ${ops.length} change${ops.length === 1 ? '' : 's'} to the mix`, async () => {
+        const apply = button(`Run ${ops.length} change${ops.length === 1 ? '' : 's'} as an edit`, async () => {
           try {
-            this.store.session = await this.store.api.patch(ops!);
+            this.store.session = await this.store.api.patch(ops!, 'assistant proposal', 'assistant');
             this.store.emit('session');
-            apply.replaceWith(el('span', { class: 'as-check ok' }, ['applied: render (F5) to hear and measure it']));
+            apply.replaceWith(el('span', { class: 'as-check ok' }, ['ran as an edit script: render (F5) to hear and measure it']));
           } catch (e) {
             apply.replaceWith(el('span', { class: 'as-check bad' }, [`refused: ${(e as Error).message}`]));
           }

@@ -418,3 +418,37 @@ contribute changes to the live set from where they are.
      - guests bringing their own tracks (only the master adds tracks);
      - a click-to-join link (the invite is pasted);
      - telling friends when a new version is out.
+9. Every change to a session is a script; clips are edited by hand; samples come from
+   any reference.
+   **Done 2026-12-19** (`daemon/src/daw/edit.rs`; the language is in `docs/edits.md`).
+   - *Edit scripts*: `edits/*.edit` are the only way `session.json` changes. The
+     assistant's `patch_session` is gone; its `write_edit` writes a script, which the
+     kernel checks against a copy of the session, the user approves, and the kernel runs
+     whole or not at all. The mixer's and the arrangement's gestures become one line
+     each in `edits/NNNN-by-hand.edit`. `session.json` cannot be written as a file or
+     with `PUT`, and a script that has run cannot be rewritten. `edits/journal.json`
+     records each run (file, lines, their hash, the session's hash after). The kernel's
+     own whole-session changes (import, arrange, a printed take, the reference) and a
+     `session.json` edited on disk are kept as snapshots in the journal. Replaying from
+     `edits/base.json` rebuilds the session byte for byte; undo comments the last run's
+     lines out (`-- undone:`) and replays.
+   - *Clips*: move, trim either edge, copy (`times n`), split, delete and add. A clip
+     placed over others replaces them where they overlap. In the arrangement: drag
+     (beat snap; Shift free; Ctrl copy), edges trim, S, Delete, Ctrl+C/V/D, Ctrl+Z.
+   - *Samples*: from the project's reference (song time), an example, or any audio
+     file; one range, a marked hit, or slices by hits (or onsets) or by steps. Written
+     to `samples/<name>.wav` at the session's rate (windowed-sinc resampling), placed
+     with `track <id> = sample <name> at …`. In the studio: a span of the reference lane,
+     Make samples… on an example's region, Sample this hit.
+   - Measured end to end (synthetic stems, a reference and a 44.1 kHz example; 40
+     checks, real mouse and keys in Chromium): the mixer's patch and the arrangement's
+     M became by-hand lines; a drag wrote `clip bass at bar 13: move to bar 15`, Ctrl+Z
+     put it back, Delete, an edge drag (to 3 bars) and Ctrl+C/Ctrl+V at the playhead
+     each became one line; a span of the reference lane became a 1-bar sample on its
+     own track; a 1 s cut of the 44.1 kHz file is 48000 frames; a 4-per-second break
+     sliced by onsets over 2 s gave 8 slices; after every gesture and an undo, replay
+     reproduced the session. Unit tests check that a sample script writes the same bytes
+     twice and that a tone keeps its level (within 1 %) through resampling.
+   - Not yet: redo; dragging a clip to another track (a clip reads its own track's
+     file); placing slices from the studio (they are placed by a line or the assistant);
+     a history view of the journal (the scripts are in the Explorer under `edits/`).

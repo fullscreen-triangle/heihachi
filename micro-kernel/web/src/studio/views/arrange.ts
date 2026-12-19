@@ -8,15 +8,25 @@
  * outlined dashed.
  *
  * Pointing: click a clip or a section to point at it, or drag across the
- * tracks to point at a span of bars on those lanes. The chat sees what you
+ * tracks (from an empty spot, or with Alt held) to point at a span of bars
+ * on those lanes. The chat sees what you
  * point at, so "this" means it. Esc lets go.
  *
  * Looping: double-click a section (or press L) to loop it with the mix as it
  * is now; the loop is shaded on the ruler and re-renders after every change.
+ *
+ * Editing: drag a clip to move it (snapped to the beat; Shift: free; Ctrl:
+ * copy), drag its edges to trim it; S splits the selected clip at the
+ * playhead, Delete deletes it, Ctrl+C / Ctrl+V copy it and paste it at the
+ * playhead, Ctrl+D repeats it after itself, Ctrl+Z takes back the last edit.
+ * Drag across the reference lane to cut a sample from it. Each gesture is
+ * one line of the edits/NNNN-by-hand.edit script, which the kernel runs: the
+ * session never changes any other way.
  */
 
 import { el, clear } from '../dom';
-import { targetOf, type Clip, type Section, type Track } from '../api';
+import { freeId, insideWord, posWord, slugName, snapBeat } from '../editwords';
+import type { Clip, Section, Track } from '../api';
 import type { Looper } from '../loop';
 import type { Player } from '../player';
 import type { Store } from '../store';
@@ -75,6 +85,15 @@ export class ArrangeTab implements Tab {
   private pxPerSec = 0;
   private left = 0;
   private drag: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  /** A clip being moved, copied or trimmed by the mouse. */
+  private gesture: { kind: 'move' | 'start' | 'end'; track: Track; clip: Clip; x0: number; dx: number; copy: boolean; free: boolean } | null = null;
+  /** The selected clip: its track and a frame inside it. */
+  private sel: { track: string; frame: number } | null = null;
+  private clipboard: { track: string; clip: Clip } | null = null;
+  /** A span of the reference to cut a sample from, in seconds. */
+  private refSpan: [number, number] | null = null;
+  private refDrag: { x0: number; x1: number } | null = null;
+  private sampleBtn = button('Make sample', () => void this.makeSample(), { cls: 'btn small primary', icon: 'cut', title: 'Cut the selected span of the reference into samples/ and place it on a new track' });
   private unsubs: (() => void)[] = [];
 
   constructor(private store: Store, private player: Player, private openPad?: () => void, private looper?: Looper) {
@@ -90,7 +109,9 @@ export class ArrangeTab implements Tab {
       button('+', () => this.zoom(1.5), { cls: 'btn small', title: 'Zoom in (Ctrl+wheel)' }),
       button('Whole song', () => this.fit(), { cls: 'btn small' }),
       this.zoomLabel,
+      button('Undo', () => void this.undo(), { cls: 'btn small', title: 'Take back the last edit (Ctrl+Z): its lines are kept in edits/, marked undone' }),
       this.pointerChip,
+      this.sampleBtn,
       ...(this.openPad
         ? [button('Pad', () => this.openPad?.(), { cls: 'btn small', icon: 'pad', title: 'Play effects on what you point at with the touchpad, and print them into the track' })]
         : []),
@@ -118,10 +139,30 @@ export class ArrangeTab implements Tab {
       // (that moved a double-click on a section onto the ruler)
       e.preventDefault();
       this.el.focus({ preventScroll: true });
-      if (e.button !== 0 || e.offsetY < TRACKS) return;
+      if (e.button !== 0) return;
+      if (e.offsetY >= TOP && e.offsetY < TOP + LANE && this.store.session?.reference) {
+        this.refDrag = { x0: e.offsetX, x1: e.offsetX };
+        return;
+      }
+      if (e.offsetY < TRACKS) return;
+      const hit = this.hitAt(e.offsetX, e.offsetY);
+      if (hit?.kind === 'clip' && hit.track && hit.clip && !e.altKey) {
+        this.gesture = { kind: this.edgeAt(e.offsetX, hit) ?? 'move', track: hit.track, clip: hit.clip, x0: e.offsetX, dx: 0, copy: false, free: false };
+        return;
+      }
       this.drag = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY };
     });
     this.canvas.addEventListener('mousemove', (e) => {
+      if (this.gesture && (e.buttons & 1)) {
+        Object.assign(this.gesture, { dx: e.offsetX - this.gesture.x0, copy: e.ctrlKey || e.metaKey, free: e.shiftKey });
+        this.draw();
+        return;
+      }
+      if (this.refDrag && (e.buttons & 1)) {
+        this.refDrag.x1 = e.offsetX;
+        this.draw();
+        return;
+      }
       if (this.drag && (e.buttons & 1)) {
         this.drag.x1 = e.offsetX;
         this.drag.y1 = e.offsetY;
@@ -132,6 +173,23 @@ export class ArrangeTab implements Tab {
     });
     this.canvas.addEventListener('mouseleave', () => (this.tip.style.display = 'none'));
     this.canvas.addEventListener('mouseup', (e) => {
+      const g = this.gesture;
+      this.gesture = null;
+      if (g) {
+        Object.assign(g, { copy: e.ctrlKey || e.metaKey, free: e.shiftKey });
+        if (Math.abs(g.dx) > 3) return void this.commitGesture(g);
+        this.draw();
+        return this.click(e);
+      }
+      const r = this.refDrag;
+      this.refDrag = null;
+      if (r) {
+        if (Math.abs(r.x1 - r.x0) > 6) return this.pickRefSpan(r, e.shiftKey);
+        this.refSpan = null;
+        this.drawSampleBtn();
+        this.draw();
+        return this.click(e);
+      }
       const d = this.drag;
       this.drag = null;
       if (d && Math.abs(d.x1 - d.x0) > 6) {
@@ -151,8 +209,17 @@ export class ArrangeTab implements Tab {
     });
     this.el.tabIndex = 0;
     this.el.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.store.pointer) {
+      if (e.key === 'Escape' && (this.store.pointer || this.refSpan)) {
         this.store.setPointer(null);
+        this.sel = null;
+        this.refSpan = null;
+        this.drawSampleBtn();
+        this.draw();
+        e.stopPropagation();
+        return;
+      }
+      if (this.editKey(e)) {
+        e.preventDefault();
         e.stopPropagation();
       }
     });
@@ -179,6 +246,7 @@ export class ArrangeTab implements Tab {
     this.rebuild();
     this.drawPointerChip();
     this.drawStatus();
+    this.drawSampleBtn();
     void this.loadMaster();
     void this.loadRef();
   }
@@ -265,9 +333,11 @@ export class ArrangeTab implements Tab {
     }
     if (hit) {
       this.store.setPointer({ entities: [hit.id], start: hit.start, end: hit.end, tracks: hit.track ? [hit.track.id] : [], label: hit.label });
+      this.sel = hit.track && hit.clip ? { track: hit.track.id, frame: hit.clip.start } : null;
       this.player.seek(hit.start);
     } else {
       this.store.setPointer(null);
+      this.sel = null;
       this.player.seek(t);
     }
     this.el.focus({ preventScroll: true });
@@ -304,7 +374,7 @@ export class ArrangeTab implements Tab {
       this.canvas.style.cursor = e.offsetY >= TRACKS ? 'crosshair' : 'text';
       return;
     }
-    this.canvas.style.cursor = 'pointer';
+    this.canvas.style.cursor = hit.kind === 'clip' ? (this.edgeAt(e.offsetX, hit) ? 'ew-resize' : 'grab') : 'pointer';
     const tags = this.store.tagsOf(hit.id);
     const ent = this.store.entity(hit.id);
     clear(this.tip);
@@ -316,7 +386,7 @@ export class ArrangeTab implements Tab {
     if (tags.length) this.tip.append(el('div', { class: 'tip-tags' }, tags.slice(0, 14).map((t) => el('span', { class: 'tag' }, [t]))));
     else if (ent) this.tip.append(el('div', { class: 'tip-tags' }, ent.words.slice(0, 10).map((t) => el('span', { class: 'tag dim' }, [t]))));
     if (ent?.deposits.length) this.tip.append(el('div', { class: 'small' }, [`you call it: ${ent.deposits.join(', ')}`]));
-    this.tip.append(el('div', { class: 'muted small' }, [hit.kind === 'section' ? 'click to point at it · double-click to loop it' : 'click to point at it · Alt+click to hear the track alone']));
+    this.tip.append(el('div', { class: 'muted small' }, [hit.kind === 'section' ? 'click to point at it · double-click to loop it' : 'click to select · drag to move (Shift: free, Ctrl: copy) · drag an edge to trim · S split, Del delete, Ctrl+C/V · Alt+click to hear the track alone, Alt+drag to point at a span']));
     this.tip.style.display = 'block';
     const vw = this.canvas.clientWidth;
     this.tip.style.left = `${Math.min(e.offsetX + 14, vw - 260)}px`;
@@ -388,10 +458,203 @@ export class ArrangeTab implements Tab {
   }
 
   private patchStrip(t: Track, field: 'mute' | 'solo') {
-    void this.store.api.patch([{ op: 'set', target: targetOf('track', t.id), field, value: !t[field] }]).then((s) => {
-      this.store.session = s;
+    void this.edit([`track ${t.id}: ${t[field] ? 'un' : ''}${field}`]);
+  }
+
+  // ── editing: every gesture is an edit line ──────────────────────────
+
+  /** Run lines in the "by hand" script; the kernel refuses what cannot be done. */
+  private async edit(lines: string[], then?: (s: import('../api').Session) => void): Promise<boolean> {
+    try {
+      const run = await this.store.api.hand(lines);
+      this.store.session = run.session;
+      then?.(run.session);
       this.store.emit('session');
+      this.store.say(`edit (${run.file}): ${run.done.join('; ')}`);
+      return true;
+    } catch (e) {
+      this.store.say(`edit refused: ${(e as Error).message}`, 'error');
+      this.draw();
+      return false;
+    }
+  }
+
+  private async undo() {
+    try {
+      const r = await this.store.api.undoEdit();
+      this.store.session = r.session;
+      this.store.emit('session');
+      const u = r.undone;
+      this.store.say(`undone: ${u.file.endsWith('.json') ? `${u.file} (a change the kernel made)` : `${u.file} lines ${u.from}–${u.to}`}`);
+    } catch (e) {
+      this.store.say(`undo: ${(e as Error).message}`, 'error');
+    }
+  }
+
+  /** Which edge of a clip the mouse is on, within 6 px. */
+  private edgeAt(px: number, hit: Hit): 'start' | 'end' | null {
+    const a = (hit.start - this.left) * this.pxPerSec;
+    const b = (hit.end - this.left) * this.pxPerSec;
+    if (b - a < 18) return null;
+    if (px - a <= 6) return 'start';
+    if (b - px <= 6) return 'end';
+    return null;
+  }
+
+  private snap(frame: number, free: boolean): number {
+    return Math.max(0, free ? Math.round(frame) : snapBeat(frame, this.barFrames));
+  }
+
+  /** Where a gesture would put the clip, kept inside its file. */
+  private ghost(g: NonNullable<ArrangeTab['gesture']>): Clip {
+    const rate = this.store.session!.sample_rate;
+    const d = (g.dx / this.pxPerSec) * rate;
+    const c = g.clip;
+    const end = c.start + c.length;
+    if (g.kind === 'move') return { ...c, start: this.snap(c.start + d, g.free) };
+    if (g.kind === 'start') {
+      const s = Math.min(end - 1, Math.max(c.start - c.source, this.snap(c.start + d, g.free)));
+      return { start: s, source: c.source + (s - c.start), length: end - s };
+    }
+    const e = Math.max(c.start + 1, Math.min(c.start + g.track.frames - c.source, this.snap(end + d, g.free)));
+    return { ...c, length: e - c.start };
+  }
+
+  private commitGesture(g: NonNullable<ArrangeTab['gesture']>) {
+    const bf = this.barFrames;
+    const c = g.clip;
+    const n = this.ghost(g);
+    const at = `clip ${g.track.id} at ${insideWord(c.start, c.start + c.length, bf)}`;
+    const line =
+      g.kind === 'move'
+        ? `${at}: ${g.copy ? 'copy' : 'move'} to ${posWord(n.start, bf)}`
+        : g.kind === 'start'
+          ? `${at}: start at ${posWord(n.start, bf)}`
+          : `${at}: end at ${posWord(n.start + n.length, bf)}`;
+    if (n.start === c.start && n.length === c.length) return this.draw();
+    void this.edit([line], () => this.select(g.track.id, n.start));
+  }
+
+  /** Select the clip of a track playing at a frame, and point at it for the chat. */
+  private select(track: string, frame: number) {
+    this.sel = { track, frame };
+    const s = this.store.session;
+    const t = s?.tracks.find((x) => x.id === track);
+    const c = t && this.clipsOf(t).find((x) => frame >= x.start && frame < x.start + x.length);
+    if (!s || !t || !c) return;
+    const bar = this.barOf(c.start);
+    const end = Math.max(bar + 1, Math.ceil((c.start + c.length) / this.barFrames));
+    this.store.setPointer({
+      entities: [this.clipId(t, c)],
+      start: c.start / s.sample_rate,
+      end: (c.start + c.length) / s.sample_rate,
+      tracks: [t.id],
+      label: end <= bar + 1 ? `${t.name} · bar ${bar + 1}` : `${t.name} · bars ${bar + 1}–${end}`,
     });
+  }
+
+  private selected(): { track: Track; clip: Clip } | null {
+    const s = this.store.session;
+    if (!s || !this.sel) return null;
+    const track = s.tracks.find((t) => t.id === this.sel!.track);
+    const clip = track && this.clipsOf(track).find((c) => c.length > 0 && this.sel!.frame >= c.start && this.sel!.frame < c.start + c.length);
+    return track && clip ? { track, clip } : null;
+  }
+
+  /** The editing keys; true when the key was used. */
+  private editKey(e: KeyboardEvent): boolean {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    if (ctrl && k === 'z') {
+      void this.undo();
+      return true;
+    }
+    const s = this.store.session;
+    if (!s) return false;
+    const bf = this.barFrames;
+    const playhead = Math.round(this.store.playhead * s.sample_rate);
+    if (ctrl && k === 'v' && this.clipboard) {
+      const { track, clip } = this.clipboard;
+      const at = this.snap(playhead, e.shiftKey);
+      void this.edit([`clips ${track}: add source frame ${clip.source} length ${clip.length} frames at ${posWord(at, bf)}`], () => this.select(track, at));
+      return true;
+    }
+    const sel = this.selected();
+    if (!sel) return false;
+    const { track, clip } = sel;
+    const at = `clip ${track.id} at ${insideWord(clip.start, clip.start + clip.length, bf)}`;
+    if (ctrl && k === 'c') {
+      this.clipboard = { track: track.id, clip: { ...clip } };
+      this.store.say(`copied ${track.name}'s clip: Ctrl+V pastes it on ${track.name} at the playhead`);
+      return true;
+    }
+    if (ctrl && k === 'd') {
+      const to = clip.start + clip.length;
+      void this.edit([`${at}: copy to ${posWord(to, bf)}`], () => this.select(track.id, to));
+      return true;
+    }
+    if (ctrl) return false;
+    if (k === 'delete' || k === 'backspace') {
+      void this.edit([`${at}: delete`], () => {
+        this.sel = null;
+        this.store.setPointer(null);
+      });
+      return true;
+    }
+    if (k === 's') {
+      if (playhead <= clip.start || playhead >= clip.start + clip.length) {
+        this.store.say('split: put the playhead inside the selected clip (click the ruler)', 'error');
+        return true;
+      }
+      void this.edit([`${at}: split at ${posWord(playhead, bf)}`], () => this.select(track.id, playhead));
+      return true;
+    }
+    return false;
+  }
+
+  // ── samples from the reference ──────────────────────────────────────
+
+  private pickRefSpan(r: { x0: number; x1: number }, free: boolean) {
+    const s = this.store.session!;
+    const rate = s.sample_rate;
+    const toFrame = (px: number) => this.snap((this.left + px / this.pxPerSec) * rate, free);
+    const a = toFrame(Math.min(r.x0, r.x1));
+    const b = toFrame(Math.max(r.x0, r.x1));
+    this.refSpan = b > a ? [a / rate, b / rate] : null;
+    this.drawSampleBtn();
+    this.draw();
+  }
+
+  private drawSampleBtn() {
+    const span = this.refSpan;
+    this.sampleBtn.style.display = span ? '' : 'none';
+    if (span) {
+      const bs = this.store.barSeconds;
+      this.sampleBtn.lastChild!.textContent = `Make sample (bars ${Number((span[0] / bs + 1).toFixed(2))}–${Number((span[1] / bs + 1).toFixed(2))})`;
+    }
+  }
+
+  private async makeSample() {
+    const s = this.store.session;
+    const span = this.refSpan;
+    if (!s || !span) return;
+    const bf = this.barFrames;
+    const a = Math.round(span[0] * s.sample_rate);
+    const b = Math.round(span[1] * s.sample_rate);
+    const suggested = `ref-${posWord(a, bf).replace(/^bar |^frame /, '')}`.replace(/\./g, '_');
+    const asked = prompt('Name the sample (it is written to samples/<name>.wav and placed on a new track where it came from; drag it anywhere)', suggested);
+    if (asked === null) return;
+    const name = slugName(asked);
+    const id = freeId(name, s.tracks.map((t) => t.id));
+    const ok = await this.edit(
+      [`sample ${name} = reference ${posWord(a, bf)} to ${posWord(b, bf)}`, `track ${id} = sample ${name} at ${posWord(a, bf)}`],
+      () => this.select(id, a),
+    );
+    if (ok) {
+      this.refSpan = null;
+      this.drawSampleBtn();
+      void this.store.loadTree();
+    }
   }
 
   private rebuild() {
@@ -717,6 +980,33 @@ export class ArrangeTab implements Tab {
         }
       }
     });
+
+    // a clip being moved, copied or trimmed
+    const gs = this.gesture;
+    if (gs && Math.abs(gs.dx) > 3) {
+      const row = s.tracks.findIndex((t) => t.id === gs.track.id);
+      const n = this.ghost(gs);
+      const a = x(n.start / rate);
+      const b = x((n.start + n.length) / rate);
+      g.fillStyle = gs.track.colour + '55';
+      g.fillRect(a, TRACKS + row * ROW + 2, b - a, ROW - 4);
+      g.setLineDash([4, 3]);
+      g.strokeStyle = '#ffffff';
+      g.strokeRect(a + 0.5, TRACKS + row * ROW + 2.5, b - a - 1, ROW - 5);
+      g.setLineDash([]);
+      g.fillStyle = '#ffffff';
+      const edge = gs.kind === 'end' ? n.start + n.length : n.start;
+      const label = `${gs.kind === 'move' ? (gs.copy ? 'copy to ' : 'to ') : gs.kind === 'start' ? 'start ' : 'end '}${posWord(edge, this.barFrames)}`;
+      g.fillText(label, Math.max(2, gs.kind === 'end' ? b - g.measureText(label).width - 4 : a + 4), TRACKS + row * ROW + ROW - 7);
+    }
+    // a span of the reference to cut a sample from
+    const rs = this.refDrag ? [this.left + Math.min(this.refDrag.x0, this.refDrag.x1) / this.pxPerSec, this.left + Math.max(this.refDrag.x0, this.refDrag.x1) / this.pxPerSec] : this.refSpan;
+    if (rs) {
+      g.fillStyle = 'rgba(226,181,62,0.22)';
+      g.fillRect(x(rs[0]), TOP, x(rs[1]) - x(rs[0]), LANE);
+      g.strokeStyle = '#e2b53e';
+      g.strokeRect(x(rs[0]) + 0.5, TOP + 0.5, x(rs[1]) - x(rs[0]) - 1, LANE - 1);
+    }
 
     // what the user points at: a span across lanes
     if (ptr && ptr.start !== undefined && !ptr.entities?.length) {
