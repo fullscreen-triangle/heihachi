@@ -26,6 +26,7 @@ import { PadTab } from './views/pad';
 import { SetTab } from './views/set';
 import { graphView, marginsPanel, outputPanel, problemsPanel, rendersView } from './views/panels';
 import { tagsView } from './views/tags';
+import { LibraryTab } from './views/library';
 import { ExamplesTab } from './views/examples';
 import { quitPage, settingsDialog, welcomeDialog } from './views/settings';
 import { button, icon, Workbench } from './workbench';
@@ -169,7 +170,12 @@ async function main() {
           ...pointing(),
         };
       }
-      return { open_view: `chat; the DAW shows ${wb.daw.active?.title ?? 'nothing'}`, ...pointing() };
+      const sample = wb.daw.active === libraryTab ? libraryTab.current() : null;
+      return {
+        open_view: `chat; the DAW shows ${wb.daw.active?.title ?? 'nothing'}`,
+        ...(sample ? { sample_selected: { id: sample.id, kind: sample.kind, family: sample.family, part: sample.part, tempo: sample.tempo, tags: libraryTab.tagsOf(sample.id) } } : {}),
+        ...pointing(),
+      };
     },
     propose: async (path, source) => {
       const tab = await openFile(path);
@@ -191,6 +197,11 @@ async function main() {
   const openMixer = () => wb.daw.open(wb.daw.find('mixer') ?? new MixerTab(store));
   const openCharts = () => wb.daw.open(wb.daw.find('charts') ?? new ChartsTab(store, player));
   const examplesTab = new ExamplesTab(store, plans, player);
+  const libraryTab = new LibraryTab(store);
+  const openLibrary = () => {
+    wb.toggleDaw(true);
+    wb.daw.open(libraryTab);
+  };
   const openExamples = () => {
     wb.toggleDaw(true);
     wb.daw.open(examplesTab);
@@ -256,6 +267,7 @@ async function main() {
     wb.daw.open(wb.daw.find('set') ?? new SetTab(store));
   });
   wb.addAction('examples', 'Examples: reference audio to mark up and match', 'reference', openExamples);
+  wb.addAction('samples', 'Samples: listen through your sample folders quickly and tag them', 'samples', openLibrary);
   wb.addAction('charts', 'Charts (spectacular)', 'charts', () => {
     wb.toggleDaw(true);
     openCharts();

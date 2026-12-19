@@ -36,6 +36,7 @@ use crate::server::{self, AppState, ServerMessage};
 use crate::studio::Studio;
 use crate::machtig::{self, SetProject};
 
+mod library;
 mod live;
 mod midi;
 mod p2p;
@@ -454,6 +455,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/assist/chat", post(chat))
         .fallback(assets)
         .merge(live::routes())
+        .merge(library::routes())
         .merge(midi::routes())
         .with_state(app)
 }

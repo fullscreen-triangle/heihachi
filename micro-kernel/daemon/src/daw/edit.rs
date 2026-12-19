@@ -1502,7 +1502,7 @@ pub fn next_file(dir: &Path, title: &str) -> String {
     format!("edits/{:04}-{}.edit", n + 1, slug(title))
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     // UTC, written plainly
     let (days, secs) = (t / 86400, t % 86400);

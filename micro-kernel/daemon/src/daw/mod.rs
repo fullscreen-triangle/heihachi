@@ -19,6 +19,7 @@ pub mod dsp;
 pub mod edit;
 pub mod examples;
 pub mod import;
+pub mod library;
 pub mod pad;
 pub mod plan;
 pub mod render;

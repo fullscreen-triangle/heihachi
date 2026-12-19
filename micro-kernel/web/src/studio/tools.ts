@@ -23,7 +23,7 @@ export interface ToolHost {
 }
 
 /** Whether a tool changes the project, and so needs approval. */
-export const CHANGES = new Set(['write_file', 'write_edit', 'undo_edit', 'tag']);
+export const CHANGES = new Set(['write_file', 'write_edit', 'undo_edit', 'tag', 'tag_samples']);
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
@@ -209,6 +209,28 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
       if (args.language === 'plan') return api.checkPlan(String(args.source));
       if (args.language === 'edit') return api.checkEdit(String(args.source));
       return api.check(args.language as 'sangoma' | 'mishima', String(args.source));
+    case 'find_samples': {
+      const q: Record<string, unknown> = {};
+      for (const k of ['words', 'family', 'part', 'kind']) if (args[k]) q[k] = String(args[k]);
+      if (Array.isArray(args.tags)) q.tags = args.tags.map(String);
+      if (args.tempo) q.tempo = Number(args.tempo);
+      q.limit = Math.min(100, Number(args.limit ?? 30));
+      const r = await api.libraryFind(q);
+      if (!r.roots) return { items: [], note: 'the library has no folders yet: the user adds them in Samples (the activity bar)' };
+      return r;
+    }
+    case 'tag_samples': {
+      const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+      const add = Array.isArray(args.add) ? args.add.map(String) : [];
+      const remove = Array.isArray(args.remove) ? args.remove.map(String) : [];
+      if (!ids.length || !(add.length || remove.length)) return { error: 'give ids and tags to add or remove' };
+      const what = [add.length ? `add ${add.join(', ')}` : '', remove.length ? `remove ${remove.join(', ')}` : ''].filter(Boolean).join('; ');
+      if (!(await host.approve(`Tag ${ids.length} sample${ids.length === 1 ? '' : 's'}`, `${what}:\n${ids.join('\n')}`))) {
+        return { tagged: false, reason: 'the user declined' };
+      }
+      const changes = ids.flatMap((id) => [...add.map((tag) => ({ id, tag, on: true })), ...remove.map((tag) => ({ id, tag, on: false }))]);
+      return await api.libraryTag(changes, 'assistant');
+    }
     case 'list_examples': {
       const exs = await api.examples();
       return exs.map((e) => {

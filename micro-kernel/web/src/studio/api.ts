@@ -372,6 +372,33 @@ function takeToken(): string | null {
   }
 }
 
+/** A sample in the library (daw/library.rs). */
+export interface LibItem {
+  id: string;
+  root: number;
+  name: string;
+  folder: string;
+  kind: 'loop' | 'one-shot';
+  family: string;
+  part: string;
+  tempo: number | null;
+  bars: number | null;
+  key: { root: number; minor: boolean | null } | null;
+  note: number | null;
+  seconds: number;
+  rate: number;
+  channels: number;
+}
+
+export interface Library {
+  roots: string[];
+  root_names: string[];
+  quick: string[];
+  items: LibItem[];
+  unreadable: [string, string][];
+  tags: Record<string, string[]>;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -472,6 +499,13 @@ export class Api {
   models = (provider: string) => this.get<{ models: string[]; default: string | null }>(`/api/assist/models?provider=${provider}`);
   arrange = () => this.post<{ started: boolean }>('/api/app/arrange', {});
   examples = () => this.get<Example[]>('/api/app/examples');
+  library = () => this.get<Library>('/api/app/library');
+  libraryRoots = (body: { add?: string; remove?: string }) => this.post<Library>('/api/app/library/roots', body);
+  libraryScan = () => this.post<Library>('/api/app/library/scan', {});
+  libraryQuick = (quick: string[]) => this.post<{ quick: string[] }>('/api/app/library/quick', { quick });
+  libraryTag = (changes: { id: string; tag: string; on: boolean }[], by: 'you' | 'assistant' = 'you') =>
+    this.post<{ tags: Record<string, string[]> }>('/api/app/library/tag', { changes, by });
+  libraryFind = (q: Record<string, unknown>) => this.post<{ items: unknown[]; library: number; tagged: number; roots: number }>('/api/app/library/find', q);
   async addExample(file: File): Promise<Example> {
     const res = await fetch(`/api/app/examples?name=${encodeURIComponent(file.name)}`, {
       method: 'POST',

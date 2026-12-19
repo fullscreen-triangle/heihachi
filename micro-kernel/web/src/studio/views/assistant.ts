@@ -72,6 +72,8 @@ const TOOL_LABEL: Record<string, (a: Record<string, unknown>) => string> = {
   tag: (a) => `tagging ${a.entity} as "${a.words}"`,
   play_plan: (a) => `playing the plan ${a.path ?? ''}`,
   list_examples: () => 'reading the examples and their marks',
+  find_samples: (a) => `looking in the sample library${a.words ? ` for "${a.words}"` : ''}${Array.isArray(a.tags) && a.tags.length ? ` tagged ${a.tags.join(', ')}` : ''}`,
+  tag_samples: (a) => `tagging ${Array.isArray(a.ids) ? a.ids.length : 0} samples`,
   match_example: (a) => `matching ${a.target} to ${a.example}${a.hits ? ` (${a.hits} hits)` : ''}`,
 };
 

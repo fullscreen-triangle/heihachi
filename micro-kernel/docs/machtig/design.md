@@ -453,3 +453,37 @@ contribute changes to the live set from where they are.
      file.
    - Not yet: redo; placing slices from the studio (they are placed by a line or the assistant);
      a history view of the journal (the scripts are in the Explorer under `edits/`).
+10. A sampler: listen through the sample folders quickly and tag them; hear them tuned to
+    the project; play several loops together outside the arrangement; make an instrument of
+    a one-shot and put Sangoma on it. Asked 2026-12-19. Built in four parts.
+    **Part 1, the library, done 2026-12-19** (`daemon/src/daw/library.rs`,
+    `daemon/src/app/library.rs`, `web/src/studio/views/library.ts`).
+    - *Where*: one library for every project, in the studio's home (`library/`):
+      the folders (`library.json`), one item per audio file (`index.json`), and the tags as
+      append-only deposits (`tags.jsonl`: at, id, tag, on, by). Files are never copied; an
+      item's id is `<folder name>/<path inside it>`, and audio is served only from inside a
+      folder of the library.
+    - *What a sample is*, from the least that suffices: tempo and key from the name
+      (`LOA_125_F_Bass`, `L46_75_Gm_…`, `ZA2_110_A_min_…`), a one-shot's note with its
+      octave (`VINTAGE_BASS_06_A#0` is MIDI 22); loop or one-shot, family (drums, bass,
+      synth, keys, guitar, vocal, fx) and part (kick, snare, hat, clap, top, full, perc,
+      lead, pad, chord…) from the folders, then the name's words. A loop's bars are kept
+      only when its length agrees with the named tempo within 4 %. Capitals such as `BM_`
+      or `FM8` are labels, not keys.
+    - *Listening*: the Samples tab (activity bar). Arrow keys move through the list and
+      play each sample at once (loops loop, one-shots play once), the next three already
+      decoded; Space plays or stops, a click on the waveform plays from there. Level
+      matching plays each at about -18 dBFS RMS, never past -1 dBFS peak. Filters: words,
+      family, loops or one-shots, a tag (or untagged), a folder of the tree.
+    - *Tags*: keys 1–9 toggle nine quick tags (double-click one to rename it); T types
+      tags of your own. The assistant's `find_samples` searches by words, tags, family,
+      part, kind and tempo (half and double count), tagged samples first, and returns each
+      file's path for `sample n = file "…"` lines; `tag_samples` tags with the user's
+      approval. The chat's context names the sample selected in Samples.
+    - Measured on the user's folder (792 files: 351 loops, 441 one-shots): read in 1.4 s
+      (2.7 s in a debug build); 350 of 351 loops have a tempo from the name, 338 with bars
+      that agree, 342 files a key; nothing unreadable. In Chromium with real keys (19
+      checks): a sample starts 19–30 ms after the arrow key (median 24 ms), loops keep
+      playing past their end, keys 1, 3, 3 and T left exactly `keep` and `boom-bap` in four
+      deposits, and the tag filter, folder tree and `find_samples` agree.
+
