@@ -449,6 +449,7 @@ contribute changes to the live set from where they are.
      sliced by onsets over 2 s gave 8 slices; after every gesture and an undo, replay
      reproduced the session. Unit tests check that a sample script writes the same bytes
      twice and that a tone keeps its level (within 1 %) through resampling.
-   - Not yet: redo; dragging a clip to another track (a clip reads its own track's
-     file); placing slices from the studio (they are placed by a line or the assistant);
+   - Clips move only along their own track, by design: a clip is a part of its track's
+     file.
+   - Not yet: redo; placing slices from the studio (they are placed by a line or the assistant);
      a history view of the journal (the scripts are in the Explorer under `edits/`).
