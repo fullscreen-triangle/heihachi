@@ -42,7 +42,7 @@ export const PROGRAMS: Program[] = [
   { id: 'ring', name: 'Ring mod', x: 'frequency', y: 'wet', send: false },
 ];
 
-const WASM_BYTES = Uint8Array.from(atob(SANGOMA_WASM), (c) => c.charCodeAt(0));
+export const WASM_BYTES = Uint8Array.from(atob(SANGOMA_WASM), (c) => c.charCodeAt(0));
 
 interface SangomaExports {
   sg_params(program: number, x: number, y: number, beat: number, which: number): number;

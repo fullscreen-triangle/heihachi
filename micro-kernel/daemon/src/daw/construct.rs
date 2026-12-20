@@ -112,6 +112,24 @@ pub fn stages_of(c: &Construct) -> Result<(Vec<StageSpec>, Vec<(f64, Event)>), S
     Ok((specs, lines))
 }
 
+/// The stages an instrument plays through: the first construct of a Sangoma
+/// file in the project (`sangoma/stab.sgn`). Its `set` lines are not used;
+/// an instrument's sound changes with its notes, not with bars.
+pub fn file_stages(dir: &Path, file: &str) -> Result<(String, Vec<StageSpec>), String> {
+    let rel = Path::new(file);
+    if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) || !file.ends_with(".sgn") {
+        return Err(format!("{file:?}: name a .sgn file inside the project, e.g. sangoma/stab.sgn"));
+    }
+    let source = std::fs::read_to_string(dir.join(rel)).map_err(|_| format!("there is no {file} in this project"))?;
+    let program = crate::lang::sangoma::parse(&source).map_err(|d| format!("{file}: {}", d.message))?;
+    let c = program.constructs.first().ok_or(format!("{file} has no construct: write construct x {{ stage a := op(...) }}"))?;
+    let (specs, _) = stages_of(c)?;
+    if let Some(s) = specs.iter().find(|s| !s.op.renders) {
+        return Err(format!("{} does not make sound yet, so {file} cannot be played through", s.op.name));
+    }
+    Ok((c.name.clone(), specs))
+}
+
 /// Punch in and out: crossfade (interleaved stereo) from `under`, the audio
 /// the print replaces, over the first and last 5 ms. `under` of `None` is
 /// silence: a fade in and out.

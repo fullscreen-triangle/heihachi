@@ -239,6 +239,7 @@ fn seed(projects_root: &Path) -> Result<String, String> {
         tail_seconds: 4.0,
         reference: None,
         sections: Vec::new(),
+        key: None,
     };
     Project::create(&projects_root.join("untitled"), session)?;
     Ok("untitled".into())
@@ -655,7 +656,7 @@ async fn browse(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
 
 // ── files ──────────────────────────────────────────────────────────────
 
-const TEXT: &[&str] = &["sgn", "mma", "plan", "edit", "json", "md", "txt", "toml"];
+const TEXT: &[&str] = &["sgn", "mma", "plan", "edit", "sketch", "json", "md", "txt", "toml"];
 
 /// A path inside the project, refusing escapes, dot-entries and non-text.
 fn project_path(dir: &Path, rel: &str) -> Option<PathBuf> {
@@ -2513,6 +2514,7 @@ mod tests {
             tail_seconds: 1.0,
             reference: None,
             sections: Vec::new(),
+            key: None,
         }
     }
 

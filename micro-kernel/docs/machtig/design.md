@@ -487,3 +487,62 @@ contribute changes to the live set from where they are.
       playing past their end, keys 1, 3, 3 and T left exactly `keep` and `boom-bap` in four
       deposits, and the tag filter, folder tree and `find_samples` agree.
 
+    **Part 2, tuned listening, done 2026-12-20** (`daemon/src/daw/tune.rs`).
+    - *What a sample is tuned to*: the song's tempo, and its key: `key = F minor` (an edit
+      line; the session keeps it), or until one is set, the key heard in the reference,
+      offered in the Samples tab. A key is heard from a chroma (55 Hz–2 kHz) matched to the
+      Krumhansl–Kessler profiles, and its mode is named only when its third is heard. Sprech
+      Funk's master is heard as "F": the record is F minor, but its A♭ is only in the sub
+      bass, under the kick, and in the full mix the two thirds are within 0.16 of the
+      chroma's mean (named loops with a clear third: 0.5–3.4).
+    - *The plan*, from the name first: tempo half, as is or double, whichever is nearest
+      (a 120 BPM loop goes at 87, half of 174); the key's root moved at most six semitones,
+      by way of the relative major or minor when both modes are known. Drum loops are cut
+      at their hits and each hit placed again (`beats`), tonal loops go through a phase
+      vocoder with locked phases (`tones`), one-shots are read faster or slower like a
+      sampler (`repitch`, which changes their length).
+    - *Edit lines say the same*: `sample n = file "<path>" 0s to 4s fit 4 bars pitch -4
+      tones`. P in Samples writes that line and a track for it at the playhead.
+    - Measured (release build, 33 checks in Chromium): a 120 BPM tone fills 4 bars at 174 to
+      the frame and comes out at F (349.23 Hz); clicks at 150 land on the 8ths at 174
+      within 0.42 ms at their own level; an A♯2 one-shot plays at F2 (87.31 Hz) and is longer
+      by 2^(5/12). The first tuning of a loop takes 4–5 s for `beats` and 11–32 s for
+      `tones` on 11–22 s loops; after that it is served from the cache in about 10 ms.
+    **Part 3, the sketch, done 2026-12-20** (`daemon/src/daw/sketch.rs`,
+    `web/src/studio/views/sketch.ts`).
+    - A sketch is a file, `sketches/<name>.sketch`: `bars N`, and a part per line,
+      `<name> = "<library id>" [gain dB] [pitch ±N] [as-is] [mute] [solo]`. A in Samples
+      adds the selected loop; G plays every part together, tuned, each looping at its own
+      length from one moment; the rows' M, S, T, gain and pitch write the line. A loop you
+      audition while the sketch plays starts where the sketch is in it, so the bass is heard
+      against the drums already chosen. To arrangement writes the parts that sound as
+      samples and tracks at the playhead, as one edit script, each loop repeated over the
+      sketch's length.
+    - Measured: both parts start on the same clock tick; an audition and a re-tuned part
+      come in within 1 ms of the sketch's phase.
+    **Part 4, instruments, done 2026-12-20** (`sangoma-dsp/src/sampler.rs`,
+    `web/src/studio/instrument.ts`).
+    - A one-shot played at any note: a sampler (4-point Hermite, linear attack and release,
+      16 voices, the oldest taken when all are busy), then, if the part says
+      `through "sangoma/x.sgn"`, the stages of that file's first construct. The same Rust
+      runs in an AudioWorklet (WebAssembly) while you play and in the kernel when it
+      renders; notes act at the start of the 128-frame block they fall in, in both, and the
+      sketch starts on such a block.
+    - The root: from the name (`Keys_A3`), else heard (YIN after the attack; a noise hit
+      has none). I in Samples adds the selected one-shot as an instrument and arms it.
+    - In a sketch, `<name> = instrument "<id>" root C3 [attack ms] [release ms]
+      [through "x.sgn"]` and `notes <name>: C4 - - . G4+C5:0.6 …`, one token per 16th (a
+      note or chord starts, `.` lets go, `-` holds), looping at its own length. Armed, the
+      letters play it (A W S E D F T G Y H U J K O L P from C; Z and X move the octave, C and
+      V the velocity), as does a MIDI keyboard; Enter plays the sketch, Esc lets go. ●
+      records what you play, quantised to 16ths, into the `notes` line, over what it had.
+    - In an edit, `sample n = instrument file "<path>" [<range>] root C3 notes "C4 - - ."
+      length 2 bars [attack 2ms] [release 150ms] [through "sangoma/x.sgn"] [gain -3]`; To
+      arrangement writes that line for each instrument.
+    - Measured (23 checks in Chromium): a 116.54 Hz tone with no note in its name is heard
+      at A♯2 within a cent; key A at octave 4 sounds 261.6 Hz and H an octave up 880.0 Hz
+      (the analyser on the worklet's output); a pattern starts on a 128-frame block; C5
+      played on the third 16th while recording was written there, at its velocity, over the
+      pattern it had. The kernel's print of `C4 - - . G4 - - .` measures 261.64 and 391.82
+      Hz, one bar at 174 to the frame; through a 150 Hz low-pass construct the G4 is 16.7 dB
+      down; replaying every script reproduces the session.

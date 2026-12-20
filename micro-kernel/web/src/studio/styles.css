@@ -584,3 +584,26 @@ pre.ex-script { margin: 0; padding: 6px 8px; background: #151515; border: 1px so
 .lib-tagline { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 2px; }
 .lib-quick { padding: 2px 0; }
 .lib-tagin { font-size: 12px; padding: 2px 6px; }
+.lib-target { display: inline-flex; align-items: center; gap: 4px; }
+.lib-target.off { opacity: .45; }
+.lib-keysel { width: auto; font-size: 12px; padding: 1px 4px; }
+.lib-plan { color: #b5cea8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk { border-top: 1px solid #2b2b2b; flex: 0 0 auto; max-height: 200px; display: flex; flex-direction: column; min-height: 0; }
+.sk-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px; }
+.sk-label { font-size: 11px; letter-spacing: .06em; color: #bbb; }
+.sk-file, .sk-bars { width: auto; font-size: 12px; padding: 1px 4px; }
+.sk .btn.on { background: #0e639c; border-color: #1177bb; }
+.sk-rows { overflow: auto; min-height: 0; }
+.sk-row { display: grid; grid-template-columns: 90px minmax(0, 1fr) 22px 22px 22px 110px 52px 22px; gap: 6px; align-items: center; padding: 1px 8px; font-size: 12px; height: 26px; }
+.sk-row.quiet .sk-name, .sk-row.quiet .sk-sample { opacity: .45; }
+.sk-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.sk-sample { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-tog { background: #2d2d2d; border: 1px solid #3c3c3c; color: #bbb; border-radius: 3px; font-size: 11px; padding: 0; height: 20px; cursor: pointer; }
+.sk-tog.on { background: #0e639c; color: #fff; border-color: #1177bb; }
+.sk-gain { width: 100%; }
+.sk-pitch { width: 100%; font-size: 12px; padding: 1px 3px; }
+.sk-empty { padding: 4px 8px 6px; }
+.sk-note { color: #f48771; padding: 0 8px; }
+.sk-row.inst .sk-notes { width: 100%; font: 12px var(--mono, monospace); padding: 1px 4px; }
+.sk-row.armed { background: #1e2a36; }
+.sk-root { font-weight: 400; font-size: 11px; }

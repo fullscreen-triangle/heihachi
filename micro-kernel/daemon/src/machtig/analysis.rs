@@ -641,8 +641,8 @@ fn name(raw: &[(usize, usize, &'static str)]) -> Vec<Marker> {
 // ── key ────────────────────────────────────────────────────────────────
 
 const PITCH: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
-const MAJOR: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
-const MINOR: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+pub(crate) const MAJOR: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+pub(crate) const MINOR: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
 /// The Camelot code of a key: `pc` its tonic (C = 0).
 pub fn camelot(pc: usize, minor: bool) -> String {
@@ -653,7 +653,7 @@ pub fn camelot(pc: usize, minor: bool) -> String {
     }
 }
 
-fn pearson(a: &[f64; 12], b: &[f64; 12]) -> f64 {
+pub(crate) fn pearson(a: &[f64; 12], b: &[f64; 12]) -> f64 {
     let ma = a.iter().sum::<f64>() / 12.0;
     let mb = b.iter().sum::<f64>() / 12.0;
     let (mut num, mut da, mut db) = (0.0, 0.0, 0.0);

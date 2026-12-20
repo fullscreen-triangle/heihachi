@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
 use super::examples;
+use super::tune;
 use super::session::{Bus, Clip, Insert, Session, Strip, Track};
 use crate::lang::{CheckResult, Diagnostic, Severity};
 
@@ -107,6 +108,94 @@ pub enum Source {
     File(String),
 }
 
+/// `pitch ±N`, `fit <length>` and `beats|tones|repitch` on a sample line:
+/// the sample tuned after it is cut (daw/tune.rs).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Tune {
+    pub pitch: f64,
+    pub fit: Option<Len>,
+    pub mode: Option<tune::Mode>,
+}
+
+impl Tune {
+    fn is_none(&self) -> bool {
+        self.pitch == 0.0 && self.fit.is_none()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Instrument {
+    pub name: String,
+    pub source: Source,
+    pub range: Option<(Pos, Pos)>,
+    pub root: u8,
+    pub notes: Vec<super::sketch::Step>,
+    pub length: Len,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+    pub through: Option<String>,
+    pub gain_db: f64,
+}
+
+/// The words after `instrument` on a sample line.
+fn instrument(name: String, w: &[String]) -> Result<Stmt, Fail> {
+    const HOW: &str = "e.g. `sample stab = instrument file \"C:/x/stab.wav\" root C3 notes \"F3 . - G#3\" length 2 bars`";
+    let (source, mut i) = source_of(w)?;
+    let range = if pos(&w[i..]).is_some() {
+        let (a, b, u) = range(&w[i..])?;
+        i += u;
+        Some((a, b))
+    } else {
+        None
+    };
+    let mut ins = Instrument { name, source, range, root: 0, notes: Vec::new(), length: Len::Bars(1.0), attack_ms: 2.0, release_ms: 150.0, through: None, gain_db: 0.0 };
+    let (mut root, mut notes, mut length) = (false, false, false);
+    while i < w.len() {
+        let next = w.get(i + 1).map(String::as_str);
+        match w[i].as_str() {
+            "root" => {
+                ins.root = next.and_then(super::sketch::note_number).ok_or(("root needs the note the sound plays at".to_string(), "e.g. `root C3` or `root F#2`".to_string()))?;
+                root = true;
+                i += 2;
+            }
+            "notes" => {
+                ins.notes = super::sketch::steps_of(next.unwrap_or("")).map_err(|e| (e, "one token per 16th, in quotes: `notes \"F3 . - G#3+C4:0.6\"`".to_string()))?;
+                notes = true;
+                i += 2;
+            }
+            "length" => {
+                let (l, u) = len(&w[i + 1..]).ok_or(("length needs a length".to_string(), "e.g. `length 4 bars` (the pattern loops over it)".to_string()))?;
+                ins.length = l;
+                length = true;
+                i += 1 + u;
+            }
+            k @ ("attack" | "release") => {
+                let v = next.and_then(ms_value).filter(|v| (0.0..=10_000.0).contains(v)).ok_or((format!("{k} needs milliseconds"), format!("e.g. `{k} 20ms`")))?;
+                if k == "attack" {
+                    ins.attack_ms = v;
+                } else {
+                    ins.release_ms = v;
+                }
+                i += 2;
+            }
+            "through" => {
+                ins.through = Some(next.filter(|f| f.ends_with(".sgn")).ok_or(("through needs a Sangoma file in quotes".to_string(), "e.g. `through \"sangoma/stab.sgn\"`".to_string()))?.to_string());
+                i += 2;
+            }
+            "gain" => {
+                ins.gain_db = next.and_then(|x| num(x.trim_end_matches("dB"))).ok_or(("gain needs dB".to_string(), "e.g. `gain -3`".to_string()))?;
+                i += 2;
+            }
+            x => return fail(format!("unexpected {x:?}"), "an instrument line takes `root`, `notes`, `length`, `attack`, `release`, `through` and `gain`"),
+        }
+    }
+    if !(root && notes && length) {
+        let missing: Vec<&str> = [("root", root), ("notes", notes), ("length", length)].iter().filter(|(_, h)| !h).map(|(n, _)| *n).collect();
+        return fail(format!("an instrument needs {}", missing.join(", ")), HOW);
+    }
+    Ok(Stmt::Instrument(Box::new(ins)))
+}
+
 #[derive(Debug, Clone)]
 pub enum SliceBy {
     Hits(Option<String>),
@@ -120,8 +209,14 @@ pub enum Stmt {
     Clip { track: String, at: Pos, ops: Vec<ClipOp> },
     /// `source` is where in the file the clips start reading (seconds or a frame).
     Add { track: String, source: Pos, length: Option<Len>, at: Vec<Pos>, every: Option<(Len, Pos)> },
-    Sample { name: String, source: Source, from: Pos, to: Pos, fade_ms: f64, gain_db: f64 },
-    HitSample { name: String, example: String, label: String, n: usize, length: Option<Len>, fade_ms: f64, gain_db: f64 },
+    Sample { name: String, source: Source, from: Pos, to: Pos, fade_ms: f64, gain_db: f64, tune: Tune },
+    HitSample { name: String, example: String, label: String, n: usize, length: Option<Len>, fade_ms: f64, gain_db: f64, tune: Tune },
+    /// `sample n = instrument <source> [<range>] root <note> notes "<steps>"
+    /// length <len> [attack <ms>] [release <ms>] [through "<x.sgn>"] [gain <dB>]`:
+    /// a one-shot played on a sampler, its pattern looped (daw/sketch.rs).
+    Instrument(Box<Instrument>),
+    /// `key = F minor` (or `none`): the song's key.
+    Key(Option<String>),
     Slice { name: String, source: Source, from: Pos, to: Pos, by: SliceBy, fade_ms: f64 },
     NewTrack { id: String, sample: String, bus: Option<String>, at: Vec<Pos> },
 }
@@ -471,9 +566,11 @@ fn range(w: &[String]) -> Result<(Pos, Pos, usize), Fail> {
     Ok((a, b, ua + 1 + ub))
 }
 
-/// Trailing `fade <ms>` and `gain <dB>`.
-fn finish(w: &[String]) -> Result<(f64, f64, Option<Len>), Fail> {
+/// Trailing `fade <ms>`, `gain <dB>`, `length <len>`, and the tuning words
+/// `pitch ±N`, `fit <len>`, `beats|tones|repitch`.
+fn finish(w: &[String]) -> Result<(f64, f64, Option<Len>, Tune), Fail> {
     let (mut fade, mut gain, mut length) = (2.0, 0.0, None);
+    let mut tune = Tune::default();
     let mut i = 0;
     while i < w.len() {
         match w[i].as_str() {
@@ -490,10 +587,30 @@ fn finish(w: &[String]) -> Result<(f64, f64, Option<Len>), Fail> {
                 length = Some(l);
                 i += 1 + u;
             }
-            x => return fail(format!("unexpected {x:?}"), "a sample line may end with `fade <ms>`, `gain <dB>` or `length <length>`"),
+            "pitch" => {
+                tune.pitch = w
+                    .get(i + 1)
+                    .and_then(|x| num(x.trim_end_matches("st")))
+                    .filter(|v| v.abs() <= 36.0)
+                    .ok_or(("pitch needs semitones (−36 to 36)".to_string(), "e.g. `pitch -5`".to_string()))?;
+                i += 2;
+            }
+            "fit" => {
+                let (l, u) = len(&w[i + 1..]).ok_or(("fit needs a length".to_string(), "e.g. `fit 2 bars` (stretched to two bars of the session's tempo)".to_string()))?;
+                tune.fit = Some(l);
+                i += 1 + u;
+            }
+            m @ ("beats" | "tones" | "repitch") => {
+                tune.mode = tune::Mode::from_word(m);
+                i += 1;
+            }
+            x => return fail(format!("unexpected {x:?}"), "a sample line may end with `fade <ms>`, `gain <dB>`, `length <length>`, `pitch ±N`, `fit <length>` and `beats`, `tones` or `repitch`"),
         }
     }
-    Ok((fade, gain, length))
+    if tune.mode == Some(tune::Mode::Repitch) && tune.fit.is_some() {
+        return fail("repitch changes the length by the pitch; it cannot also fit a length", "use `tones` or `beats` with `fit`, or drop `fit`");
+    }
+    Ok((fade, gain, length, tune))
 }
 
 fn positions(w: &[String]) -> Result<Vec<Pos>, Fail> {
@@ -514,6 +631,12 @@ fn statement(text: &str) -> Result<Stmt, Fail> {
     if let Some(t) = text.strip_prefix("edit ") {
         return Ok(Stmt::Title(t.trim().to_string()));
     }
+    if let Some(k) = text.strip_prefix("key =").or_else(|| text.strip_prefix("key=")) {
+        return match tune::parse_key(k) {
+            Ok(key) => Ok(Stmt::Key(key.map(|k| k.word()))),
+            Err(e) => fail(e, "e.g. `key = F minor`, `key = A# major`, `key = none`"),
+        };
+    }
     // sample / slice / track = sample
     if let Some((lhs, rhs)) = text.split_once(" = ").filter(|(l, _)| !l.contains(':') && l.split_whitespace().count() == 2) {
         let lw = words(lhs);
@@ -524,19 +647,22 @@ fn statement(text: &str) -> Result<Stmt, Fail> {
                 if !safe_name(&name) || lw.len() != 2 {
                     return fail(format!("{name:?} cannot name a sample"), "letters, digits, - and _ (it becomes samples/<name>.wav)");
                 }
+                if rw.first().map(String::as_str) == Some("instrument") {
+                    return instrument(name, &rw[1..]);
+                }
                 let (source, used) = source_of(&rw)?;
                 if let (Source::Example(slug), Some("hit")) = (&source, rw.get(used).map(String::as_str)) {
                     let label = rw.get(used + 1).cloned().ok_or(("hit needs a label and a number".to_string(), "e.g. `hit kick 1`".to_string()))?;
                     let n = rw.get(used + 2).and_then(|x| x.parse::<usize>().ok()).filter(|n| *n >= 1).ok_or(("hit needs a number from 1".to_string(), "e.g. `hit kick 1` (the first kick)".to_string()))?;
-                    let (fade_ms, gain_db, length) = finish(&rw[used + 3..])?;
-                    return Ok(Stmt::HitSample { name, example: slug.clone(), label, n, length, fade_ms, gain_db });
+                    let (fade_ms, gain_db, length, tune) = finish(&rw[used + 3..])?;
+                    return Ok(Stmt::HitSample { name, example: slug.clone(), label, n, length, fade_ms, gain_db, tune });
                 }
                 let (from, to, u2) = range(&rw[used..])?;
-                let (fade_ms, gain_db, length) = finish(&rw[used + u2..])?;
+                let (fade_ms, gain_db, length, tune) = finish(&rw[used + u2..])?;
                 if length.is_some() {
-                    return fail("a sample with a range takes its length from the range", "drop `length`");
+                    return fail("a sample with a range takes its length from the range", "drop `length` (or `fit` it to a length)");
                 }
-                return Ok(Stmt::Sample { name, source, from, to, fade_ms, gain_db });
+                return Ok(Stmt::Sample { name, source, from, to, fade_ms, gain_db, tune });
             }
             Some("slice") => {
                 let name = lw.get(1).cloned().unwrap_or_default();
@@ -558,7 +684,10 @@ fn statement(text: &str) -> Result<Stmt, Fail> {
                     }
                     _ => return fail("say how to slice: `by hits [<label>]` or `every <length>`", "e.g. `slice break = example drum-break 0:12 to 0:16 by hits`"),
                 };
-                let (fade_ms, _, _) = finish(&rest[u3..])?;
+                let (fade_ms, _, _, tune) = finish(&rest[u3..])?;
+                if !tune.is_none() {
+                    return fail("slices are not tuned", "cut a `sample` with `pitch`/`fit`, or tune the slices one by one");
+                }
                 return Ok(Stmt::Slice { name, source, from, to, by, fade_ms });
             }
             Some("track") => {
@@ -687,7 +816,7 @@ pub fn parse(source: &str) -> (Vec<Line>, Vec<Diagnostic>) {
 
 // ── audio for samples ──────────────────────────────────────────────────
 
-type Audio = Arc<(Vec<f32>, u32)>;
+pub(crate) type Audio = Arc<(Vec<f32>, u32)>;
 
 /// Decoded sources, kept while scripts are checked as they are typed.
 fn cache() -> &'static Mutex<Vec<(PathBuf, Option<std::time::SystemTime>, Audio)>> {
@@ -695,7 +824,7 @@ fn cache() -> &'static Mutex<Vec<(PathBuf, Option<std::time::SystemTime>, Audio)
     C.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn load_audio(path: &Path) -> Result<Audio, String> {
+pub(crate) fn load_audio(path: &Path) -> Result<Audio, String> {
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     {
         let c = cache().lock().unwrap();
@@ -897,6 +1026,30 @@ impl Run<'_> {
             (_, Pos::Bar(_)) => fail("bars are song time: an example or a file has none", "write seconds or m:ss.s in the file"),
             (_, Pos::Frame(f)) => Ok(f as f64 / self.s.sample_rate as f64),
         }
+    }
+
+    /// A cut sample tuned as its line says, and words for what was done.
+    fn tuned(&self, audio: Vec<f32>, t: &Tune) -> (Vec<f32>, String) {
+        if t.is_none() {
+            return (audio, String::new());
+        }
+        let rate = self.s.sample_rate;
+        let n = audio.len() / 2;
+        let mode = t.mode.unwrap_or(if t.fit.is_some() { tune::Mode::Tones } else { tune::Mode::Repitch });
+        let frames = match (t.fit, mode) {
+            (Some(l), _) => self.frames(l).round().max(1.0) as usize,
+            (None, tune::Mode::Repitch) => (n as f64 * 2f64.powf(-t.pitch / 12.0)).round().max(1.0) as usize,
+            (None, _) => n,
+        };
+        let out = tune::apply(&audio, rate, mode, t.pitch, frames);
+        let mut words = Vec::new();
+        if t.pitch != 0.0 {
+            words.push(format!("{:+} st", t.pitch));
+        }
+        if t.fit.is_some() {
+            words.push(format!("×{:.4} in time", frames as f64 / n.max(1) as f64));
+        }
+        (out, format!(", tuned {} ({})", words.join(", "), mode.word()))
     }
 
     fn put_sample(&mut self, name: &str, audio: Vec<f32>) -> u64 {
@@ -1199,7 +1352,14 @@ impl Run<'_> {
                 self.s.tracks[ti].clips = clips;
                 self.done.push(format!("{track}: {} clip{} added from {}", starts.len(), if starts.len() == 1 { "" } else { "s" }, self.say_pos(starts[0])));
             }
-            Stmt::Sample { name, source, from, to, fade_ms, gain_db } => {
+            Stmt::Key(k) => {
+                self.s.key = k.clone();
+                self.done.push(match k {
+                    Some(k) => format!("key: {k}"),
+                    None => "key: none".into(),
+                });
+            }
+            Stmt::Sample { name, source, from, to, fade_ms, gain_db, tune } => {
                 let (audio, offset) = self.source_audio(source)?;
                 let a = self.source_seconds(source, *from, offset)?;
                 let b = self.source_seconds(source, *to, offset)?;
@@ -1211,10 +1371,35 @@ impl Run<'_> {
                     return fail(format!("the source runs 0:00 to {}", super::plan::clock(dur)), "cut within it");
                 }
                 let out = cut(&audio.0, audio.1, a, b, self.s.sample_rate, *fade_ms, *gain_db);
+                let (out, tuned) = self.tuned(out, tune);
                 let frames = self.put_sample(name, out);
-                self.done.push(format!("sample {name}: {:.3} s ({frames} frames)", frames as f64 / self.s.sample_rate as f64));
+                self.done.push(format!("sample {name}: {:.3} s ({frames} frames){tuned}", frames as f64 / self.s.sample_rate as f64));
             }
-            Stmt::HitSample { name, example, label, n, length, fade_ms, gain_db } => {
+            Stmt::Instrument(ins) => {
+                let Instrument { name, source, range, root, notes, length, attack_ms, release_ms, through, gain_db } = ins.as_ref();
+                let (audio, offset) = self.source_audio(source)?;
+                let dur = audio.0.len() as f64 / 2.0 / audio.1 as f64;
+                let (a, b) = match range {
+                    Some((f, t)) => (self.source_seconds(source, *f, offset)?, self.source_seconds(source, *t, offset)?),
+                    None => (0.0, dur),
+                };
+                if b <= a || a < 0.0 || b > dur + 1e-6 {
+                    return fail(format!("the range must lie within 0:00 to {}", super::plan::clock(dur)), "write `<start> to <end>` inside the source");
+                }
+                let one = cut(&audio.0, audio.1, a, b, self.s.sample_rate, 0.0, 0.0);
+                let stages = match through {
+                    Some(f) => super::construct::file_stages(self.dir, f).map_err(|e| (e, "write the construct in the Sangoma file, or drop `through`".to_string()))?.1,
+                    None => Vec::new(),
+                };
+                let frames = self.frames(*length).round().max(1.0) as usize;
+                let n_stages = stages.len();
+                let out = super::sketch::play(one, self.s.sample_rate, self.s.tempo, *root as f64, *attack_ms, *release_ms, notes, frames, stages, *gain_db).map_err(|e| (e, "drop `through`, or use operators that sound".to_string()))?;
+                let starts = notes.iter().map(|st| if let super::sketch::Step::Play(c) = st { c.len() } else { 0 }).sum::<usize>();
+                let frames = self.put_sample(name, out);
+                let via = through.as_ref().map(|f| format!(" through {f} ({n_stages} stage{})", if n_stages == 1 { "" } else { "s" })).unwrap_or_default();
+                self.done.push(format!("sample {name}: played at root {}, {starts} note{} a loop of {} steps, {:.3} s{via}", super::sketch::note_name(*root), if starts == 1 { "" } else { "s" }, notes.len(), frames as f64 / self.s.sample_rate as f64));
+            }
+            Stmt::HitSample { name, example, label, n, length, fade_ms, gain_db, tune } => {
                 let source = Source::Example(example.clone());
                 let (audio, _) = self.source_audio(&source)?;
                 let ex = examples::load(self.dir, example).ok_or((format!("no notes for example {example:?}"), "mark hits on it in the Examples view".to_string()))?;
@@ -1233,8 +1418,9 @@ impl Run<'_> {
                 }
                 .min(dur);
                 let out = cut(&audio.0, audio.1, h.t, end, self.s.sample_rate, *fade_ms, *gain_db);
+                let (out, tuned) = self.tuned(out, tune);
                 let frames = self.put_sample(name, out);
-                self.done.push(format!("sample {name}: {label} hit {n} of {example} at {}, {:.3} s", super::plan::clock(h.t), frames as f64 / self.s.sample_rate as f64));
+                self.done.push(format!("sample {name}: {label} hit {n} of {example} at {}, {:.3} s{tuned}", super::plan::clock(h.t), frames as f64 / self.s.sample_rate as f64));
             }
             Stmt::Slice { name, source, from, to, by, fade_ms } => {
                 let (audio, offset) = self.source_audio(source)?;
@@ -1762,6 +1948,7 @@ mod tests {
             tail_seconds: 1.0,
             reference: None,
             sections: Vec::new(),
+            key: None,
         }
     }
 
@@ -1869,6 +2056,73 @@ mod tests {
         let o = apply(&format!("slice q = file \"{}\" 0s to 1s every 250ms", file.display()), &s, &dir).unwrap();
         assert_eq!(o.samples.len(), 4);
         assert!(refused(&format!("sample x = file \"{}\" 0.5s to 2s", file.display()), &s).message.contains("runs 0:00"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_instrument_plays_its_notes() {
+        let dir = std::env::temp_dir().join(format!("heihachi-edit-inst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sangoma")).unwrap();
+        // a one-shot at A3 (220 Hz), half a second, at 48 kHz
+        let rate = 48000u32;
+        let shot: Vec<f32> = (0..rate as usize / 2).flat_map(|i| [(0.5 * (2.0 * std::f64::consts::PI * 220.0 * i as f64 / rate as f64).sin()) as f32; 2]).collect();
+        let wav = dir.join("shot.wav");
+        write_wav(&wav, &shot, rate).unwrap();
+        std::fs::write(dir.join("sangoma").join("dark.sgn"), "floor 0.01\nconstruct dark {\n  stage cut := filter(low, cutoff: 150)\n}\n").unwrap();
+        let s = session(); // 120 BPM at 48 kHz
+        let src = format!("sample k = instrument file \"{}\" root A3 notes \"A4 . . . A3 - - .\" length 1 bar\nsample d = instrument file \"{}\" root A3 notes \"A4 . . . A3 - - .\" length 1 bar through \"sangoma/dark.sgn\"", wav.display(), wav.display());
+        let r = apply(&src, &s, &dir).unwrap();
+        assert!(r.done[0].contains("2 notes a loop of 8 steps"), "{:?}", r.done);
+        let k = examples::read_stereo(&sample_path(&dir, "k")).unwrap().0;
+        assert_eq!(k.len() / 2, 96000, "one bar at 120 = 2 s");
+        // A4 from frame 0: an octave up, 440 Hz; A3 at step 4 (0.5 s), back at 220
+        let freq = |a: usize, n: usize| {
+            let x: Vec<f32> = (a..a + n).map(|i| k[2 * i]).collect();
+            let z = x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+            z as f64 / (n as f64 / rate as f64)
+        };
+        assert!((freq(2000, 4800) - 440.0).abs() < 5.0, "{}", freq(2000, 4800));
+        assert!((freq(26000, 4800) - 220.0).abs() < 5.0, "{}", freq(26000, 4800));
+        // the release at step 1 lets go: quiet by step 2 (+150 ms)
+        let quiet = (14000..23000).map(|i| k[2 * i].abs()).fold(0.0f32, f32::max);
+        assert!(quiet < 1e-3, "{quiet}");
+        // through a 150 Hz low-pass, the 440 Hz part is softer
+        let d = examples::read_stereo(&sample_path(&dir, "d")).unwrap().0;
+        let rms = |x: &[f32], a: usize, n: usize| ((a..a + n).map(|i| (x[2 * i] as f64).powi(2)).sum::<f64>() / n as f64).sqrt();
+        assert!(rms(&d, 2000, 4800) < 0.7 * rms(&k, 2000, 4800));
+        // what it needs
+        assert!(refused(&format!("sample x = instrument file \"{}\" notes \"A3\"", wav.display()), &s).message.contains("needs root, length"));
+        assert!(refused(&format!("sample x = instrument file \"{}\" root A3 notes \"A3 H2\" length 1 bar", wav.display()), &s).message.contains("not a note"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tuned_samples_fit_bars_and_move_pitch() {
+        let dir = std::env::temp_dir().join(format!("heihachi-tune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1 s of 441 Hz at 44.1 kHz
+        let src: Vec<f32> = (0..44100).flat_map(|i| {
+            let v = (2.0 * std::f32::consts::PI * 441.0 * i as f32 / 44100.0).sin() * 0.5;
+            [v, v]
+        }).collect();
+        let file = dir.join("tone.wav");
+        write_wav(&file, &src, 44100).unwrap();
+        let s = session(); // 120 BPM at 48 kHz: a bar is 96000 frames
+        let o = apply(&format!("key = F minor\nsample t = file \"{}\" 0s to 1s fit 1 bar pitch -2 tones", file.display()), &s, &dir).unwrap();
+        assert_eq!(o.session.key.as_deref(), Some("F minor"));
+        let (a, _) = examples::read_stereo(&sample_path(&dir, "t")).unwrap();
+        assert_eq!(a.len() / 2, 96000, "fit 1 bar: exactly a bar at the session's tempo");
+        assert!(o.done.iter().any(|d| d.contains("tuned -2 st")), "{:?}", o.done);
+        // repitch alone: an octave up halves the length
+        apply(&format!("sample u = file \"{}\" 0s to 1s pitch 12", file.display()), &s, &dir).unwrap();
+        let (b, _) = examples::read_stereo(&sample_path(&dir, "u")).unwrap();
+        assert_eq!(b.len() / 2, 24000);
+        assert!(refused(&format!("sample v = file \"{}\" 0s to 1s fit 1 bar repitch", file.display()), &s).message.contains("repitch"));
+        assert!(refused("key = H minor", &s).message.contains("not a key"));
+        let o = apply("key = none", &o.session, &dir).unwrap();
+        assert_eq!(o.session.key, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

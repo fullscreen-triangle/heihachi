@@ -31,6 +31,10 @@ pub struct Session {
     /// until the session has been arranged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<Section>,
+    /// The song's key (`F minor`), set by an edit line `key = F minor`.
+    /// Samples in the library are tuned to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// A named span of the song, in bars from the session origin (bar 0 starts

@@ -24,8 +24,10 @@ pub mod pad;
 pub mod plan;
 pub mod render;
 pub mod session;
+pub mod sketch;
 pub mod tags;
 pub mod targets;
+pub mod tune;
 
 use std::path::{Path, PathBuf};
 

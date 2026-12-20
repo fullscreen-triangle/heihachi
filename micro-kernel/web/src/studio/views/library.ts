@@ -6,12 +6,20 @@
  * Keys 1–9 toggle the quick tags, T types a tag of your own, / searches,
  * Space plays or stops, Esc stops. Tags are kept in the library (the
  * studio's home, for every project) and the assistant finds samples by them.
+ *
+ * With Tune on, every sample is heard at the project's tempo and in its key:
+ * the kernel stretches loops (drum loops by their hits, tonal loops by a
+ * phase vocoder) and shifts tonal samples to the key (daw/tune.rs). P puts
+ * the sample, tuned the same way, into the arrangement at the playhead, as
+ * an edit script.
  */
 
 import { el, clear } from '../dom';
 import type { LibItem, Library } from '../api';
 import type { Store } from '../store';
 import { button, icon, type Tab } from '../workbench';
+import { freeId, posWord, slugName } from '../editwords';
+import { SketchRack } from './sketch';
 
 const ROW = 24;
 const FAMILIES = ['drums', 'bass', 'synth', 'keys', 'guitar', 'vocal', 'fx', 'other'];
@@ -28,6 +36,16 @@ interface Stats {
   peak: number;
   rms: number;
 }
+
+/** How the kernel tuned a sample (daw/tune.rs `Plan`). */
+interface TunePlan {
+  plan: { mode: 'beats' | 'tones' | 'repitch'; semitones: number; stretch: number; bars: number | null; feel: number; why: string; tempo: number | null; tempo_from: string | null; key_from: string | null };
+  key: string | null;
+  seconds: number;
+  identity: boolean;
+}
+
+const KEYS = NOTE.flatMap((n) => [`${n} minor`, `${n} major`]);
 
 export class LibraryTab implements Tab {
   readonly id = 'samples';
@@ -55,6 +73,12 @@ export class LibraryTab implements Tab {
   private tagIn = el('input', { class: 'input lib-tagin', placeholder: 'tag (Enter)' }) as HTMLInputElement;
   private autoplay = true;
   private levelMatch = true;
+  private tune = true;
+  private target: { tempo: number; key: string | null; suggested: string | null } | null = null;
+  private targetBar = el('span', { class: 'lib-target' });
+  private plans = new Map<string, TunePlan>();
+  readonly sketch: SketchRack;
+  private project: string | null = null;
   private ctx: AudioContext | null = null;
   private buffers = new Map<string, Promise<AudioBuffer>>();
   private stats = new Map<string, Stats>();
@@ -65,6 +89,16 @@ export class LibraryTab implements Tab {
 
   constructor(private store: Store) {
     this.el.tabIndex = 0;
+    this.sketch = new SketchRack(store, {
+      ctx: () => this.audio(),
+      item: (id) => this.lib?.items.find((i) => i.id === id),
+      url: (id, pitch, tuned) => this.partUrl(id, pitch, tuned),
+      fileOf: (it) => this.fileOf(it),
+    });
+    store.on('session', () => {
+      const s = store.session;
+      if (s && this.target && (s.tempo !== this.target.tempo || (s.key ?? null) !== this.target.key)) void this.loadTarget();
+    });
     const toggle = (label: string, title: string, get: () => boolean, set: (v: boolean) => void) => {
       const b = button(label, () => {
         set(!get());
@@ -114,6 +148,11 @@ export class LibraryTab implements Tab {
       el('span', { class: 'grow' }),
       this.count,
       toggle('Autoplay', 'Play each sample as you move onto it', () => this.autoplay, (v) => (this.autoplay = v)),
+      toggle('Tune', "Hear every sample at the project's tempo and in its key", () => this.tune, (v) => {
+        this.tune = v;
+        this.retune();
+      }),
+      this.targetBar,
       toggle('Level', 'Play every sample at about the same loudness (never louder than -1 dBFS peak)', () => this.levelMatch, (v) => {
         this.levelMatch = v;
         if (this.playing) this.playing.gain.gain.value = this.gainOf(this.playing.id);
@@ -125,8 +164,16 @@ export class LibraryTab implements Tab {
     this.list.addEventListener('scroll', () => this.drawRows());
     const body = el('div', { class: 'lib-body' }, [this.tree, this.list]);
     const foot = el('div', { class: 'lib-foot' }, [this.wave, el('div', { class: 'lib-side' }, [this.facts, this.quickBar, this.tagIn])]);
-    this.el.append(head, this.famBar, body, foot);
+    this.el.append(head, this.famBar, body, this.sketch.el, foot);
     this.el.addEventListener('keydown', (e) => this.key(e));
+    this.el.addEventListener('keyup', (e) => {
+      if (this.sketch.keyUp(e)) e.preventDefault();
+    });
+    // a clicked button keeps no focus, so Space and Enter stay with the list
+    // (and do not press the button again)
+    this.el.addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement).closest('button, .btn, .chip')) e.preventDefault();
+    });
     this.wave.addEventListener('pointerdown', (e) => {
       const it = this.current();
       if (!it) return;
@@ -141,11 +188,19 @@ export class LibraryTab implements Tab {
 
   onShow(): void {
     if (!this.loaded) void this.load();
+    void this.loadTarget();
+    const project = this.store.info?.project ?? null;
+    if (project !== this.project) {
+      this.project = project;
+      this.sketch.stop();
+      void this.sketch.load();
+    }
     this.el.focus();
   }
 
   onHide(): void {
     this.stop();
+    this.sketch.stop();
   }
 
   // ── data ────────────────────────────────────────────────────────────
@@ -189,6 +244,120 @@ export class LibraryTab implements Tab {
     this.drawQuick();
     this.drawTree();
     this.filter(keep);
+  }
+
+  private async loadTarget(): Promise<void> {
+    try {
+      const t = await this.store.api.get<{ tempo: number; key: string | null; suggested: string | null }>('/api/app/library/target');
+      const changed = !this.target || t.tempo !== this.target.tempo || t.key !== this.target.key;
+      this.target = t;
+      this.drawTarget();
+      if (changed) this.retune();
+    } catch (e) {
+      this.store.say(`samples: ${(e as Error).message}`, 'warn');
+    }
+  }
+
+  private drawTarget(): void {
+    clear(this.targetBar);
+    const t = this.target;
+    if (!t) return;
+    this.targetBar.classList.toggle('off', !this.tune);
+    const pick = el('select', { class: 'input lib-keysel', title: "The song's key: samples are shifted to it. Changing it writes `key = …` as an edit." }) as HTMLSelectElement;
+    pick.append(el('option', { value: 'none' }, ['no key']));
+    for (const k of KEYS) pick.append(el('option', { value: k }, [k]));
+    pick.value = t.key ?? 'none';
+    pick.addEventListener('change', () => void this.setKey(pick.value));
+    this.targetBar.append(el('span', { class: 'muted small' }, [`→ ${t.tempo} BPM`]), pick);
+    if (!t.key && t.suggested) {
+      const use = button(`${t.suggested}?`, () => void this.setKey(t.suggested!), { cls: 'btn small', title: 'The key heard in the reference. Click to make it the song\'s key.' });
+      this.targetBar.append(use);
+    }
+  }
+
+  private async setKey(key: string): Promise<void> {
+    if (!this.store.session) return void this.store.say('open a project first: the key is the song\'s', 'warn');
+    try {
+      await this.store.api.hand([`key = ${key}`]);
+      await this.store.loadAll();
+      await this.loadTarget();
+    } catch (e) {
+      this.store.say(`key: ${(e as Error).message}`, 'error');
+    }
+  }
+
+  /** The tuning that audio is fetched with: '' plays the file as it is. */
+  private tuneKey(): string {
+    return this.tune && this.target ? `${this.target.tempo}|${this.target.key ?? 'none'}` : '';
+  }
+
+  private url(it: LibItem): string {
+    const k = this.tuneKey();
+    if (!k) return this.store.api.media(`/media/library?id=${encodeURIComponent(it.id)}`);
+    const t = this.target!;
+    return this.store.api.media(`/media/library/tuned?id=${encodeURIComponent(it.id)}&tempo=${t.tempo}&key=${encodeURIComponent(t.key ?? 'none')}`);
+  }
+
+  /** A sketch part's audio: tuned with extra semitones, or as it is. */
+  private partUrl(id: string, pitch: number, tuned: boolean): string {
+    const t = this.target ?? { tempo: this.store.session?.tempo ?? 120, key: null };
+    return this.store.api.media(
+      `/media/library/tuned?id=${encodeURIComponent(id)}&tempo=${t.tempo}&key=${encodeURIComponent(t.key ?? 'none')}&pitch=${pitch}${tuned ? '' : '&asis=true'}`,
+    );
+  }
+
+  private retune(): void {
+    this.drawTarget();
+    this.peaks = null;
+    const it = this.current();
+    this.drawDetail();
+    if (it && this.playing) void this.play(it);
+  }
+
+  /** The sample's file on disk, for `file "..."` lines. */
+  fileOf(it: LibItem): string {
+    const root = (this.lib?.roots[it.root] ?? '').replace(/\\/g, '/').replace(/\/$/, '');
+    return `${root}/${it.id.slice(it.id.indexOf('/') + 1)}`;
+  }
+
+  planOf(it: LibItem): TunePlan | null {
+    return this.plans.get(`${it.id}|${this.tuneKey()}`) ?? null;
+  }
+
+  /** Put the sample, tuned as heard, into the arrangement at the playhead. */
+  async toArrangement(it: LibItem): Promise<void> {
+    const s = this.store.session;
+    if (!s) return void this.store.say('open a project first', 'warn');
+    let plan = this.planOf(it);
+    if (this.tune && this.target && !plan) {
+      try {
+        const t = this.target;
+        plan = await this.store.api.get<TunePlan>(`/api/app/library/plan?id=${encodeURIComponent(it.id)}&tempo=${t.tempo}&key=${encodeURIComponent(t.key ?? 'none')}`);
+      } catch (e) {
+        return void this.store.say(`${it.name}: ${(e as Error).message}`, 'error');
+      }
+    }
+    const taken = [...s.tracks.map((t) => t.id), ...s.tracks.map((t) => (t.file.match(/[\\/]samples[\\/]([^\\/]+)\.wav$/) ?? [])[1] ?? '')];
+    const name = freeId(slugName(stem(it.name)), taken);
+    const words = [`sample ${name} = file "${this.fileOf(it)}" 0s to ${(Math.floor(it.seconds * 1e6) / 1e6).toString()}s`];
+    if (this.tune && plan && !plan.identity) {
+      const p = plan.plan;
+      if (p.mode !== 'repitch' && p.bars) words.push(`fit ${+p.bars.toFixed(6)} bars`);
+      else if (p.mode !== 'repitch' && Math.abs(p.stretch - 1) > 1e-9) words.push(`fit ${+(plan.seconds).toFixed(6)}s`);
+      if (p.semitones) words.push(`pitch ${p.semitones}`);
+      words.push(p.mode);
+    }
+    const bf = ((4 * 60) / s.tempo) * s.sample_rate;
+    const beat = bf / 4;
+    const at = posWord(Math.round(Math.round((this.store.playhead * s.sample_rate) / beat) * beat), bf);
+    const lines = [words.join(' '), `track ${name} = sample ${name} at ${at}`];
+    try {
+      const r = await this.store.api.runEdit(lines.join('\n'), `${name} from the library`);
+      this.store.say(`${r.file}: ${lines.join(' · ')}`);
+      await this.store.loadAll();
+    } catch (e) {
+      this.store.say(`to arrangement: ${(e as Error).message}`, 'error');
+    }
   }
 
   /** The samples the assistant or another view should see as "this". */
@@ -361,7 +530,7 @@ export class LibraryTab implements Tab {
     const it = this.current();
     this.drawQuick();
     if (!it) {
-      this.facts.append(el('span', { class: 'muted' }, ['↑↓ move and play · Space play/stop · 1–9 quick tags · T tag · / search']));
+      this.facts.append(el('span', { class: 'muted' }, ['↑↓ move and play · Space play/stop · 1–9 quick tags · T tag · A to the sketch · G play the sketch · P to the arrangement · / search']));
       this.drawWave();
       return;
     }
@@ -374,6 +543,12 @@ export class LibraryTab implements Tab {
       `${(it.rate / 1000).toFixed(1)} kHz`,
     ].filter(Boolean);
     this.facts.append(el('div', { class: 'lib-title' }, [stem(it.name)]), el('div', { class: 'muted small' }, [facts.join(' · ')]));
+    const plan = this.tuneKey() ? this.planOf(it) : null;
+    if (plan) {
+      const p = plan.plan;
+      const how = plan.identity ? 'as it is' : `${p.mode}${p.semitones ? `, ${p.semitones > 0 ? '+' : ''}${p.semitones} st` : ''}${Math.abs(p.stretch - 1) > 1e-6 ? `, ×${(1 / p.stretch).toFixed(3)} speed` : ''}`;
+      this.facts.append(el('div', { class: 'lib-plan small', title: [p.tempo_from ? `tempo from the ${p.tempo_from}` : '', p.key_from ? `key from the ${p.key_from}` : ''].filter(Boolean).join('; ') }, [`tuned: ${p.why} (${how})`]));
+    }
     const tags = this.tagsOf(it.id);
     if (tags.length) {
       const line = el('div', { class: 'lib-tagline' });
@@ -395,7 +570,7 @@ export class LibraryTab implements Tab {
     g.clearRect(0, 0, w, h);
     const it = this.current();
     if (!it) return;
-    const p = this.buffers.get(it.id);
+    const p = this.buffers.get(`${it.id}|${this.tuneKey()}`);
     if (!p) return;
     void p.then((buf) => {
       if (this.current()?.id !== it.id) return;
@@ -429,6 +604,12 @@ export class LibraryTab implements Tab {
 
   private key(e: KeyboardEvent): void {
     if ((e.target as HTMLElement).closest('input, select, textarea')) return;
+    // an armed instrument plays from the letters (A W S E D …); arrows still move
+    if (this.sketch.keyDown(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const n = this.shown.length;
     const page = Math.max(1, Math.floor((this.list.clientHeight || 400) / ROW) - 1);
     let handled = true;
@@ -447,7 +628,19 @@ export class LibraryTab implements Tab {
       if (it) void this.play(it);
     } else if (e.key === 'Escape') this.stop();
     else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) void this.toggleQuick(Number(e.key) - 1);
-    else if (e.key.toLowerCase() === 't' && !e.ctrlKey && !e.metaKey) {
+    else if (e.key.toLowerCase() === 'a' && !e.ctrlKey && !e.metaKey) {
+      const it = this.current();
+      if (it) void this.sketch.add(it);
+    } else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey) {
+      const it = this.current();
+      if (it) void this.sketch.addInstrument(it);
+    } else if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey) {
+      if (this.sketch.playing) this.sketch.stop();
+      else void this.sketch.play();
+    } else if (e.key.toLowerCase() === 'p' && !e.ctrlKey && !e.metaKey) {
+      const it = this.current();
+      if (it) void this.toArrangement(it);
+    } else if (e.key.toLowerCase() === 't' && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       this.tagIn.focus();
     } else if (e.key === '/') {
@@ -602,16 +795,22 @@ export class LibraryTab implements Tab {
 
   /** The decoded sample, fetched once; the 48 most recent are kept. */
   private buffer(it: LibItem): Promise<AudioBuffer> {
-    const have = this.buffers.get(it.id);
+    const key = `${it.id}|${this.tuneKey()}`;
+    const have = this.buffers.get(key);
     if (have) {
-      this.buffers.delete(it.id);
-      this.buffers.set(it.id, have);
+      this.buffers.delete(key);
+      this.buffers.set(key, have);
       return have;
     }
     const ctx = this.audio();
-    const p = fetch(this.store.api.media(`/media/library?id=${encodeURIComponent(it.id)}`))
-      .then((r) => {
-        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    const p = fetch(this.url(it))
+      .then(async (r) => {
+        if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${r.status} ${r.statusText}`);
+        const plan = r.headers.get('x-heihachi-plan');
+        if (plan) {
+          this.plans.set(key, JSON.parse(plan) as TunePlan);
+          if (this.current()?.id === it.id) this.drawDetail();
+        }
         return r.arrayBuffer();
       })
       .then((b) => ctx.decodeAudioData(b))
@@ -619,8 +818,8 @@ export class LibraryTab implements Tab {
         this.stats.set(it.id, measure(buf));
         return buf;
       });
-    p.catch(() => this.buffers.delete(it.id));
-    this.buffers.set(it.id, p);
+    p.catch(() => this.buffers.delete(key));
+    this.buffers.set(key, p);
     while (this.buffers.size > 48) this.buffers.delete(this.buffers.keys().next().value!);
     return p;
   }
@@ -651,6 +850,8 @@ export class LibraryTab implements Tab {
     const loop = it.kind === 'loop';
     src.loop = loop;
     src.connect(gain);
+    // with the sketch playing, a loop starts where the sketch is in it
+    if (loop && from === 0) from = this.sketch.phase(buf.duration) ?? 0;
     const at = ctx.currentTime + 0.005;
     src.start(at, Math.max(0, Math.min(from, buf.duration - 0.001)));
     this.playing = { id: it.id, src, gain, at: at - from, dur: buf.duration, loop };

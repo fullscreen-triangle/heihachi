@@ -16,6 +16,7 @@ pub mod chain;
 pub mod m;
 pub mod ops;
 pub mod pad;
+pub mod sampler;
 pub mod take;
 
 #[cfg(target_arch = "wasm32")]

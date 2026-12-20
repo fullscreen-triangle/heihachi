@@ -246,6 +246,8 @@ export interface Session {
   master: Strip;
   tail_seconds: number;
   sections?: Section[];
+  /** The song's key (`F minor`), set by `key = …` in an edit script. */
+  key?: string;
 }
 
 export interface Bounce {

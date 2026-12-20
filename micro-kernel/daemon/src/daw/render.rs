@@ -1058,6 +1058,7 @@ mod tests {
             tail_seconds: 0.5,
             reference: None,
             sections: Vec::new(),
+            key: None,
         }
     }
 

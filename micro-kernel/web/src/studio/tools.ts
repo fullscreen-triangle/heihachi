@@ -208,6 +208,7 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
     case 'check_program':
       if (args.language === 'plan') return api.checkPlan(String(args.source));
       if (args.language === 'edit') return api.checkEdit(String(args.source));
+      if (args.language === 'sketch') return api.post('/api/app/sketch/check', { source: String(args.source) });
       return api.check(args.language as 'sangoma' | 'mishima', String(args.source));
     case 'find_samples': {
       const q: Record<string, unknown> = {};
