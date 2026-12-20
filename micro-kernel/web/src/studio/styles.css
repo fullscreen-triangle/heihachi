@@ -607,3 +607,46 @@ pre.ex-script { margin: 0; padding: 6px 8px; background: #151515; border: 1px so
 .sk-row.inst .sk-notes { width: 100%; font: 12px var(--mono, monospace); padding: 1px 4px; }
 .sk-row.armed { background: #1e2a36; }
 .sk-root { font-weight: 400; font-size: 11px; }
+
+/* ── profile: the track as slots to fill ───────────────────────────── */
+.profile { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.pf-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid #2b2b2b; flex-wrap: wrap; }
+.pf-title { font-weight: 600; color: var(--fg-bright); }
+.pf-count { font-variant-numeric: tabular-nums; color: #b5cea8; }
+.pf-body { overflow: auto; min-height: 0; flex: 1 1 auto; padding: 6px 8px 24px; display: flex; flex-direction: column; gap: 8px; }
+.pf-empty { padding: 20px 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 560px; }
+.pf-empty p { margin: 0; }
+.pf-diag { font-size: 12px; padding: 2px 8px; border-left: 3px solid #cca700; background: #2b2718; cursor: pointer; }
+.pf-diag.error { border-left-color: #f14c4c; background: #2e1c1c; }
+.pf-form { display: flex; gap: 6px; align-items: center; padding: 4px 0; }
+.pf-form .input { flex: 1 1 120px; min-width: 0; font-size: 12px; padding: 2px 6px; }
+.pf-form .input.narrow { flex: 0 1 120px; }
+.pf-slot { border: 1px solid #333; border-left: 3px solid #555; border-radius: 3px; background: #222; }
+.pf-slot.planned { border-left-color: #3d6a99; }
+.pf-slot.filled { border-left-color: #6a9a3d; }
+.pf-slot.outside { border-left-color: #cca700; }
+.pf-slot-head, .pf-plan-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px; flex-wrap: wrap; }
+.pf-name { font-weight: 600; color: var(--fg-bright); cursor: pointer; }
+.pf-plan-name { cursor: pointer; color: #ddd; }
+.pf-name:hover, .pf-plan-name:hover { text-decoration: underline; }
+.pf-where { font-size: 12px; color: #9cc3ea; font-variant-numeric: tabular-nums; }
+.pf-state { font-size: 10.5px; line-height: 16px; padding: 0 7px; border-radius: 8px; background: #3a3d41; color: #ccc; white-space: nowrap; cursor: default; }
+.pf-state.planned, .pf-state.written { background: #24384f; color: #cfe6ff; }
+.pf-state.heard { background: #2d3b4a; color: #d6ecff; outline: 1px solid #3d6a99; }
+.pf-state.filled, .pf-state.ran { background: #2e3b23; color: #d8f0bf; }
+.pf-state.outside { background: #4a3a12; color: #ffe9a6; }
+.pf-state.refused { background: #4a1f1f; color: #ffc4c4; }
+.pf-note { padding: 0 8px 2px 8px; font-size: 12px; color: #b9b9b9; }
+.pf-plan { border-top: 1px solid #2d2d2d; padding-bottom: 4px; }
+.pf-plan .pf-note, .pf-plan .pf-problem, .pf-plan .pf-heard, .pf-plan .pf-lines { margin-left: 16px; }
+.pf-ran { font-size: 11px; }
+.pf-silent { font-size: 11px; color: #ffe9a6; }
+.pf-problem { font-size: 12px; color: #ffb0b0; padding: 0 8px 2px; }
+.pf-lines { margin: 2px 8px 2px 16px; padding: 4px 8px; background: #1b1b1c; border-radius: 3px; font: 11.5px/1.45 var(--mono, Consolas, monospace); color: #c8c8c8; white-space: pre-wrap; word-break: break-all; }
+.pf-heard { font-size: 11.5px; color: #b5cea8; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.lib-planbar { display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-top: 1px solid #2b2b2b; flex: 0 0 auto; }
+.lib-planbar .input { font-size: 12px; padding: 2px 6px; min-width: 0; }
+.lib-planslot { flex: 0 1 190px; width: auto; }
+.lib-plannew { flex: 1 1 120px; }
+.lib-planbars { flex: 0 1 96px; }
+.lib-plannote { flex: 3 1 160px; }

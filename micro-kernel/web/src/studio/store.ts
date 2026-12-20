@@ -5,7 +5,7 @@
  */
 
 import { mixChanges } from './mixdiff';
-import type { Api, Arrangement, Example, Diagnostic, Info, Margin, Measurement, Pointer, Reference, RenderReport, Session, TagEntity, TagGraph, TreeNode } from './api';
+import type { Api, Arrangement, Example, Diagnostic, Info, Margin, Measurement, Pointer, Reference, RenderReport, Session, TagEntity, TagGraph, TrackProfile, TreeNode } from './api';
 
 export type Topic =
   | 'info'
@@ -24,7 +24,8 @@ export type Topic =
   | 'pointer'
   | 'examples'
   | 'set'
-  | 'live';
+  | 'live'
+  | 'profile';
 
 export interface LogLine {
   at: Date;
@@ -50,6 +51,8 @@ export class Store {
   tags: TagGraph | null = null;
   tagsBuilding = false;
   examples: Example[] = [];
+  /** The track as slots to fill (track.profile); null with no project. */
+  profile: TrackProfile | null = null;
   /** The example open in the Examples tab, and the region selected in it. */
   exampleSel: { slug: string; region?: string } | null = null;
   /** What the user is pointing at in the arrangement. */
@@ -113,6 +116,11 @@ export class Store {
     this.emit('margins');
   }
 
+  async loadProfile(): Promise<void> {
+    this.profile = await this.api.profile().catch(() => null);
+    this.emit('profile');
+  }
+
   async loadTree(): Promise<void> {
     this.tree = await this.api.tree().catch(() => []);
     this.emit('tree');
@@ -148,6 +156,7 @@ export class Store {
     void this.loadArrangement();
     void this.loadTags();
     void this.loadExamples();
+    void this.loadProfile();
   }
 
   setPointer(p: (Pointer & { label: string }) | null): void {

@@ -50,7 +50,7 @@ const TARGETS: [string, string][] = [
 ];
 
 /** Plans: the effects and their parameters, as the kernel takes them. */
-const PLAN_KEYWORDS = ['plan', 'range', 'preroll', 'pass', 'play', 'keep', 'loop', 'to', 'from', 'bar', 'bars', 'bus', 'master', 'mute', 'drop', 'solo', 'gain', 'pan'];
+const PLAN_KEYWORDS = ['plan', 'range', 'preroll', 'pass', 'play', 'keep', 'edit', 'loop', 'to', 'from', 'bar', 'bars', 'bus', 'master', 'mute', 'drop', 'solo', 'gain', 'pan'];
 export const PLAN_EFFECTS: Record<string, [string, string][]> = {
   eq: [['hp_hz', 'high-pass corner, Hz (0 is off)'], ['low_hz', 'low shelf, Hz'], ['low_db', 'low shelf gain, dB'], ['mid_hz', 'bell, Hz'], ['mid_db', 'bell gain, dB'], ['mid_q', 'bell Q'], ['high_hz', 'high shelf, Hz'], ['high_db', 'high shelf gain, dB'], ['lp_hz', 'low-pass corner, Hz (0 is off)']],
   compressor: [['threshold_db', 'dB'], ['ratio', 'e.g. 4'], ['attack_ms', 'ms'], ['release_ms', 'ms'], ['knee_db', 'dB'], ['makeup_db', 'dB'], ['mix', '0..1; below 1 is parallel']],
@@ -130,6 +130,47 @@ function setupEdit(): void {
       if (/^\s*\w*$/.test(before)) {
         for (const [label, text, doc] of EDIT_SNIPPETS) items.push({ label, kind: K.Snippet, insertText: text, documentation: doc, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, range });
       }
+      return { suggestions: items };
+    },
+  });
+}
+
+/** The profile: slots, their bars and wants, and plans whose lines are edit lines. */
+function setupProfile(): void {
+  const id = 'profile';
+  monaco.languages.register({ id, extensions: ['.profile'], aliases: ['profile'] });
+  monaco.languages.setMonarchTokensProvider(id, {
+    heads: ['profile', 'slot', 'plan', 'where', 'wants', 'note'],
+    keywords: EDIT_KEYWORDS,
+    effects: Object.keys(PLAN_EFFECTS),
+    tokenizer: {
+      root: [
+        [/--.*$/, 'comment'],
+        [/^\s*(slot|plan|profile)\b.*$/, 'type.identifier'],
+        [/^\s*note\b.*$/, 'string'],
+        [/"[^"]*"/, 'string'],
+        [/\d+:\d+(\.\d+)?/, 'number.floor'],
+        [/[+-]?\d+(\.\d+)?(s|ms|dB|db)?\b/, 'number'],
+        [/[:;,=]/, 'operator'],
+        [/[A-Za-z_][\w-]*/, { cases: { '@heads': 'keyword', '@keywords': 'keyword', '@effects': 'type.identifier', '@default': 'identifier' } }],
+      ],
+    },
+  } as monaco.languages.IMonarchLanguage);
+  monaco.languages.setLanguageConfiguration(id, { comments: { lineComment: '--' }, autoClosingPairs: [{ open: '"', close: '"' }] });
+  monaco.languages.registerCompletionItemProvider(id, {
+    provideCompletionItems(model, position) {
+      const word = model.getWordUntilPosition(position);
+      const range = { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn };
+      const K = monaco.languages.CompletionItemKind;
+      const snippet = monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet;
+      const items: monaco.languages.CompletionItem[] = [
+        { label: 'slot', kind: K.Snippet, insertText: 'slot ${1:name}\n  where bars ${2:41}-${3:48}\n  wants ${4:drums kick}\n  note ${5:what it needs, in your words}\n', documentation: 'something the track needs, and the bars it is about', insertTextRules: snippet, range },
+        { label: 'plan', kind: K.Snippet, insertText: 'plan ${1:name}\n    note ${2:how it is used}\n    sample ${3:name} = file "${4:path}" 0s to ${5:0.4}s\n    track ${3:name} = sample ${3:name} at bar ${6:41}\n', documentation: 'a use of samples under a slot: lines of an edit script, not yet run', insertTextRules: snippet, range },
+        { label: 'where', kind: K.Keyword, insertText: 'where bars ${1:41}-${2:48}', insertTextRules: snippet, range },
+        { label: 'wants', kind: K.Keyword, insertText: 'wants ${1:drums} ${2:kick}', insertTextRules: snippet, range },
+        { label: 'note', kind: K.Keyword, insertText: 'note ', range },
+      ];
+      for (const [label, text, doc] of EDIT_SNIPPETS) items.push({ label, kind: K.Snippet, insertText: text, documentation: doc, insertTextRules: snippet, range });
       return { suggestions: items };
     },
   });
@@ -220,6 +261,7 @@ export function setupLanguages(): void {
   registered = true;
   setupPlan();
   setupEdit();
+  setupProfile();
   for (const [id, ext, kw] of [
     ['sangoma', '.sgn', SANGOMA],
     ['mishima', '.mma', MISHIMA],
@@ -323,6 +365,7 @@ export function languageOf(path: string): string {
   if (path.endsWith('.mix')) return 'mix';
   if (path.endsWith('.plan')) return 'plan';
   if (path.endsWith('.edit')) return 'edit';
+  if (path.endsWith('.profile')) return 'profile';
   if (path.endsWith('.json')) return 'json';
   if (path.endsWith('.md')) return 'markdown';
   return 'plaintext';

@@ -1793,6 +1793,64 @@ fn one_error(m: String) -> CheckResult {
     CheckResult { accepted: false, diagnostics: vec![Diagnostic::error("rule:edit-journal", m, "check the edits/ folder", 1)], declarations: Vec::new() }
 }
 
+/// The text `run_new` writes for a title and a source.
+pub fn new_script(title: &str, source: &str) -> String {
+    let mut text = String::new();
+    if !source.trim_start().starts_with("edit ") {
+        text.push_str(&format!("edit {title}\n"));
+    }
+    text.push_str(source.trim_end());
+    text.push('\n');
+    text
+}
+
+/// The hash the journal keeps for a script `run_new` wrote and ran whole:
+/// with it, the lines of a plan can be recognised as having run
+/// (daw/profile.rs).
+pub fn new_script_sha(title: &str, source: &str) -> String {
+    let text = new_script(title, source);
+    sha(lines_of(&text, 1, text.lines().count()).as_bytes())
+}
+
+/// The tracks a script makes or puts clips on, in the order it names them.
+pub fn tracks_named(source: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in parse(source).0 {
+        let id = match l.stmt {
+            Stmt::NewTrack { id, .. } => id,
+            Stmt::Add { track, .. } | Stmt::Clip { track, .. } => track,
+            _ => continue,
+        };
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// The files a script reads samples from (`file "<path>"` sources).
+pub fn files_named(source: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in parse(source).0 {
+        let src = match l.stmt {
+            Stmt::Sample { source, .. } | Stmt::Slice { source, .. } => source,
+            Stmt::Instrument(i) => i.source,
+            _ => continue,
+        };
+        if let Source::File(f) = src {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The tracks a script would make new (`track <id> = sample ...`).
+pub fn tracks_made(source: &str) -> Vec<String> {
+    parse(source).0.into_iter().filter_map(|l| if let Stmt::NewTrack { id, .. } = l.stmt { Some(id) } else { None }).collect()
+}
+
 /// Write a new script and run it whole.
 pub fn run_new(dir: &Path, session: &Session, title: &str, source: &str, by: &str) -> Result<(String, Outcome), CheckResult> {
     // check before anything is written
@@ -1802,12 +1860,7 @@ pub fn run_new(dir: &Path, session: &Session, title: &str, source: &str, by: &st
     }
     catch_up(dir, session).map_err(one_error)?;
     let file = next_file(dir, title);
-    let mut text = String::new();
-    if !source.trim_start().starts_with("edit ") {
-        text.push_str(&format!("edit {title}\n"));
-    }
-    text.push_str(source.trim_end());
-    text.push('\n');
+    let text = new_script(title, source);
     std::fs::create_dir_all(edits_dir(dir)).map_err(|e| one_error(e.to_string()))?;
     std::fs::write(dir.join(&file), &text).map_err(|e| one_error(e.to_string()))?;
     let n = text.lines().count();

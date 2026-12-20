@@ -11,7 +11,9 @@
  * the kernel stretches loops (drum loops by their hits, tonal loops by a
  * phase vocoder) and shifts tonal samples to the key (daw/tune.rs). P puts
  * the sample, tuned the same way, into the arrangement at the playhead, as
- * an edit script.
+ * an edit script. N plans it instead: the same lines are written under a
+ * slot of the profile (track.profile), over the slot's bars, and nothing is
+ * placed in the song until that plan is filled (views/profile.ts).
  */
 
 import { el, clear } from '../dom';
@@ -20,6 +22,7 @@ import type { Store } from '../store';
 import { button, icon, type Tab } from '../workbench';
 import { freeId, posWord, slugName } from '../editwords';
 import { SketchRack } from './sketch';
+import { namesIn } from './profile';
 
 const ROW = 24;
 const FAMILIES = ['drums', 'bass', 'synth', 'keys', 'guitar', 'vocal', 'fx', 'other'];
@@ -71,6 +74,13 @@ export class LibraryTab implements Tab {
   private wave = el('canvas', { class: 'lib-wave' }) as HTMLCanvasElement;
   private quickBar = el('div', { class: 'lib-quick' });
   private tagIn = el('input', { class: 'input lib-tagin', placeholder: 'tag (Enter)' }) as HTMLInputElement;
+  /** Plan the selected sample for a slot of the profile (N). */
+  private planSlot = el('select', { class: 'input lib-planslot', title: 'The slot of the profile this sample is planned for' }) as HTMLSelectElement;
+  /** The slot last chosen in the plan bar (`=<name>`, or '' for a new one); null until one is. */
+  private planChoice: string | null = null;
+  private planNew = el('input', { class: 'input lib-plannew', placeholder: 'new slot: its name', title: 'What the track needs, in a few words' }) as HTMLInputElement;
+  private planBars = el('input', { class: 'input lib-planbars', placeholder: 'bars 41-48', title: 'The bars the new slot is about (optional)' }) as HTMLInputElement;
+  private planNote = el('input', { class: 'input lib-plannote', placeholder: 'plan it for a slot: how you would use it  ( N )', title: 'Enter writes the plan under the slot in track.profile; nothing is placed in the song until the plan is filled' }) as HTMLInputElement;
   private autoplay = true;
   private levelMatch = true;
   private tune = true;
@@ -163,8 +173,29 @@ export class LibraryTab implements Tab {
     this.list.append(this.spacer, this.rows);
     this.list.addEventListener('scroll', () => this.drawRows());
     const body = el('div', { class: 'lib-body' }, [this.tree, this.list]);
+    const planBar = el('div', { class: 'lib-planbar' }, [
+      el('span', { class: 'sk-label', title: 'Plan the selected sample for a slot of the profile (N). Nothing is placed in the song until the plan is filled, in Profile.' }, ['PLAN']),
+      this.planSlot,
+      this.planNew,
+      this.planBars,
+      this.planNote,
+      button('Plan', () => void this.planIt(), { cls: 'btn small', icon: 'profile', title: 'Write the selected sample as a plan under this slot (Enter in the line does the same)' }),
+    ]);
+    for (const i of [this.planNew, this.planBars, this.planNote])
+      i.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') void this.planIt();
+        else if (e.key === 'Escape') this.el.focus();
+      });
+    this.planSlot.addEventListener('change', () => {
+      this.planChoice = this.planSlot.value;
+      this.drawPlanBar();
+    });
+    this.planSlot.addEventListener('keydown', (e) => e.stopPropagation());
+    store.on('profile', () => this.drawPlanBar());
+    this.drawPlanBar();
     const foot = el('div', { class: 'lib-foot' }, [this.wave, el('div', { class: 'lib-side' }, [this.facts, this.quickBar, this.tagIn])]);
-    this.el.append(head, this.famBar, body, this.sketch.el, foot);
+    this.el.append(head, this.famBar, body, this.sketch.el, planBar, foot);
     this.el.addEventListener('keydown', (e) => this.key(e));
     this.el.addEventListener('keyup', (e) => {
       if (this.sketch.keyUp(e)) e.preventDefault();
@@ -324,33 +355,127 @@ export class LibraryTab implements Tab {
     return this.plans.get(`${it.id}|${this.tuneKey()}`) ?? null;
   }
 
-  /** Put the sample, tuned as heard, into the arrangement at the playhead. */
-  async toArrangement(it: LibItem): Promise<void> {
+  /**
+   * The edit lines that put the sample, tuned as heard, into the song: at
+   * the playhead, or over `bars` (first and last bar) when given, where a
+   * loop comes round again until the bars end and a one-shot sounds once at
+   * their start. `taken` holds names that are not free.
+   */
+  private async placeLines(it: LibItem, bars: [number, number] | null, taken: string[] = []): Promise<{ name: string; lines: string[]; at: string } | null> {
     const s = this.store.session;
-    if (!s) return void this.store.say('open a project first', 'warn');
+    if (!s) {
+      this.store.say('open a project first', 'warn');
+      return null;
+    }
     let plan = this.planOf(it);
     if (this.tune && this.target && !plan) {
       try {
         const t = this.target;
         plan = await this.store.api.get<TunePlan>(`/api/app/library/plan?id=${encodeURIComponent(it.id)}&tempo=${t.tempo}&key=${encodeURIComponent(t.key ?? 'none')}`);
       } catch (e) {
-        return void this.store.say(`${it.name}: ${(e as Error).message}`, 'error');
+        this.store.say(`${it.name}: ${(e as Error).message}`, 'error');
+        return null;
       }
     }
-    const taken = [...s.tracks.map((t) => t.id), ...s.tracks.map((t) => (t.file.match(/[\\/]samples[\\/]([^\\/]+)\.wav$/) ?? [])[1] ?? '')];
-    const name = freeId(slugName(stem(it.name)), taken);
+    const used = [...taken, ...s.tracks.map((t) => t.id), ...s.tracks.map((t) => (t.file.match(/[\\/]samples[\\/]([^\\/]+)\.wav$/) ?? [])[1] ?? '')];
+    const name = freeId(slugName(stem(it.name)), used);
     const words = [`sample ${name} = file "${this.fileOf(it)}" 0s to ${(Math.floor(it.seconds * 1e6) / 1e6).toString()}s`];
+    let seconds = it.seconds;
     if (this.tune && plan && !plan.identity) {
       const p = plan.plan;
       if (p.mode !== 'repitch' && p.bars) words.push(`fit ${+p.bars.toFixed(6)} bars`);
       else if (p.mode !== 'repitch' && Math.abs(p.stretch - 1) > 1e-9) words.push(`fit ${+(plan.seconds).toFixed(6)}s`);
       if (p.semitones) words.push(`pitch ${p.semitones}`);
       words.push(p.mode);
+      seconds = plan.seconds;
     }
     const bf = ((4 * 60) / s.tempo) * s.sample_rate;
     const beat = bf / 4;
-    const at = posWord(Math.round(Math.round((this.store.playhead * s.sample_rate) / beat) * beat), bf);
-    const lines = [words.join(' '), `track ${name} = sample ${name} at ${at}`];
+    let at: string[];
+    if (bars) {
+      const start = Math.round((bars[0] - 1) * bf);
+      const total = bars[1] - bars[0] + 1;
+      const len = Math.max(1 / 16, (seconds * s.tempo) / 240);
+      at = [];
+      // a loop again every time it comes round, to the end of the bars; a one-shot once
+      for (let b = 0; b < total - 1e-6 && at.length < 64; b += len) {
+        at.push(posWord(Math.round(start + b * bf), bf));
+        if (it.kind !== 'loop') break;
+      }
+    } else {
+      at = [posWord(Math.round(Math.round((this.store.playhead * s.sample_rate) / beat) * beat), bf)];
+    }
+    return { name, lines: [words.join(' '), `track ${name} = sample ${name} at ${at.join(', ')}`], at: at[0] };
+  }
+
+  /** The selected sample as a plan for a slot's bars (the profile asks). */
+  async planFor(bars: [number, number] | null, taken: string[]): Promise<{ name: string; note: string; lines: string[] } | null> {
+    const it = this.current();
+    if (!it) return null;
+    const placed = await this.placeLines(it, bars, taken);
+    if (!placed) return null;
+    const tags = this.tagsOf(it.id);
+    return { name: stem(it.name), note: [it.kind, it.family, it.part, ...tags].filter(Boolean).join(', '), lines: placed.lines };
+  }
+
+  private drawPlanBar(): void {
+    const p = this.store.profile;
+    clear(this.planSlot);
+    for (const s of p?.slots ?? []) this.planSlot.append(el('option', { value: `=${s.name}` }, [`${s.name}${s.where ? ` · bars ${+s.where.bars[0].toFixed(2)}–${+s.where.bars[1].toFixed(2)}` : ''}`]));
+    this.planSlot.append(el('option', { value: '' }, ['new slot…']));
+    // the slot chosen last if it is still there; else the first slot, and a new one only when there is none
+    const options = [...this.planSlot.options].map((o) => o.value);
+    this.planSlot.value = this.planChoice !== null && options.includes(this.planChoice) ? this.planChoice : options[0];
+    const fresh = this.planSlot.value === '';
+    this.planNew.style.display = fresh ? '' : 'none';
+    this.planBars.style.display = fresh ? '' : 'none';
+  }
+
+  /** Write the selected sample as a plan under a slot of the profile. */
+  private async planIt(): Promise<void> {
+    const it = this.current();
+    const p = this.store.profile;
+    if (!it || !this.store.session) return void this.store.say('open a project and select a sample first', 'warn');
+    const fresh = this.planSlot.value === '';
+    const slot = fresh ? this.planNew.value.trim() : this.planSlot.value.slice(1);
+    if (!slot) return void this.planNew.focus();
+    let bars: [number, number] | null = p?.slots.find((s) => s.name === slot)?.where?.bars ?? null;
+    let where: string | undefined;
+    if (fresh && this.planBars.value.trim()) {
+      const m = this.planBars.value.trim().match(/^(?:bars?\s+)?(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(?:bar\s+)?(\d+(?:\.\d+)?)$/i);
+      if (!m || Number(m[2]) < Number(m[1])) return void this.store.say('bars: write them as `41-48`', 'warn');
+      bars = [Number(m[1]), Number(m[2])];
+      where = `bars ${m[1]}-${m[2]}`;
+    }
+    try {
+      const placed = await this.placeLines(it, bars, namesIn(p?.source ?? ''));
+      if (!placed) return;
+      const tags = this.tagsOf(it.id);
+      const words = this.planNote.value.trim();
+      const r = await this.store.api.planSlot({
+        slot,
+        where,
+        wants: fresh ? [it.family, it.part].filter((w) => w && w !== 'other') : undefined,
+        plan: { name: stem(it.name), note: words || [it.kind, it.family, it.part, ...tags].filter(Boolean).join(', '), lines: placed.lines },
+      });
+      this.store.say(`${slot}: planned ${r.plan} (${placed.lines.length} lines in track.profile; Hear or Fill it in Profile)`);
+      this.planNote.value = '';
+      this.planNew.value = '';
+      this.planBars.value = '';
+      this.planChoice = `=${slot}`;
+      await this.store.loadProfile();
+      this.drawPlanBar();
+      this.el.focus();
+    } catch (e) {
+      this.store.say(`plan: ${(e as Error).message}`, 'error');
+    }
+  }
+
+  /** Put the sample, tuned as heard, into the arrangement at the playhead. */
+  async toArrangement(it: LibItem): Promise<void> {
+    const placed = await this.placeLines(it, null);
+    if (!placed) return;
+    const { name, lines } = placed;
     try {
       const r = await this.store.api.runEdit(lines.join('\n'), `${name} from the library`);
       this.store.say(`${r.file}: ${lines.join(' · ')}`);
@@ -640,6 +765,9 @@ export class LibraryTab implements Tab {
     } else if (e.key.toLowerCase() === 'p' && !e.ctrlKey && !e.metaKey) {
       const it = this.current();
       if (it) void this.toArrangement(it);
+    } else if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      (this.planSlot.value === '' ? this.planNew : this.planNote).focus();
     } else if (e.key.toLowerCase() === 't' && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       this.tagIn.focus();

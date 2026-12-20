@@ -546,3 +546,44 @@ contribute changes to the live set from where they are.
       pattern it had. The kernel's print of `C4 - - . G4 - - .` measures 261.64 and 391.82
       Hz, one bar at 174 to the frame; through a 150 Hz low-pass construct the G4 is 16.7 dB
       down; replaying every script reproduces the session.
+11. The profile: the track as slots to fill, and plans under them. Asked 2026-12-20. A
+    track cannot be cut into units that are ticked off. The work is written as slots
+    (what the track needs, in the user's words), and progress is the slots filled.
+    Samples are heard off the track and planned for a place further down.
+    **Done 2026-12-20** (`daemon/src/daw/profile.rs`, `daemon/src/app/profile.rs`,
+    `web/src/studio/views/profile.ts`; the guide is `docs/profile.md`).
+    - *The file*: `track.profile` in the project. A slot is `slot <name>` with any of
+      `where bars A-B`, `wants <family> <part>` and `note <words>`. Under it,
+      `plan <name>` holds notes and statements of an edit script that have not run.
+    - *No state is written.* A plan ran when the edit journal holds a script with
+      exactly its lines. A slot is filled when a plan of it ran and a track that plan
+      names has a clip in the slot's bars. It is `outside` when the plan ran with no
+      clip there. Before it runs, a plan is words (no lines), written, refused (with
+      the reason) or heard. Heard means the last audition rendered exactly these
+      lines; its meters stay with the plan. Undo takes a slot back to planned without
+      touching the file.
+    - *Plans take edit lines* (`daw/plan.rs`). A pass of a `.plan` holds
+      `edit <statement>` lines, run on a copy of the session for that pass only. The
+      samples they cut go to a scratch folder that is removed after the render. A
+      slot's audition is such a plan: the bars as they are, then once under each plan
+      not yet run.
+    - *In the studio*: N in Samples writes the selected sample as a plan under a slot.
+      Its lines are the lines P would run, placed over the slot's bars; a loop comes
+      round until they end. The Profile tab shows slots and plans with their states.
+      Hear plays the audition, and Fill runs one plan as an edit script. A project
+      with a profile opens on it.
+    - *What is checked*: two slots with the same bars and the same wants are one slot
+      under two names. `wants` takes the library's families and parts. A line under a
+      plan is one edit statement. The assistant has `get_profile`, `plan_slot`,
+      `hear_slot` and `fill_slot`; `heihachi profile <project>` prints the same states.
+    - Measured: 186 kernel tests, 6 of them new. The API was checked against a scratch
+      home (debug build, 28 checks): an empty project at 172 BPM and three synthetic
+      one-shots. It takes 19 ms to read the profile with 4 slots and 5 plans. An
+      audition of 4 bars renders its 2 passes in 10.9 s: silent as they are (peak
+      -144 dBFS), and at -1.2 dBFS under the plan. Nothing is in the project's samples folder or in
+      the session until Fill, which writes one script under the title `kick: punch`.
+      A plan placed outside its slot's bars leaves the slot `outside`. Undo takes a
+      filled slot back to planned, and replaying every script gives the same profile.
+      In Chromium (21 checks), a plan is in the file 23 to 72 ms after Enter in
+      Samples and heard 4.5 to 6.1 s after Hear. After Fill the tab reads 1 of 2 slots
+      filled.

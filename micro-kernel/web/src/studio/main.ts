@@ -27,6 +27,7 @@ import { SetTab } from './views/set';
 import { graphView, marginsPanel, outputPanel, problemsPanel, rendersView } from './views/panels';
 import { tagsView } from './views/tags';
 import { LibraryTab } from './views/library';
+import { ProfileTab } from './views/profile';
 import { ExamplesTab } from './views/examples';
 import { quitPage, settingsDialog, welcomeDialog } from './views/settings';
 import { button, icon, Workbench } from './workbench';
@@ -206,6 +207,16 @@ async function main() {
     wb.toggleDaw(true);
     wb.daw.open(examplesTab);
   };
+  // the profile: the track as slots to fill, and the plans under them
+  const profileTab = new ProfileTab(store, {
+    playPlan: (source, name) => playPlan(source, name),
+    openFile: (p, line) => void openFile(p, line),
+    samplePlan: (bars, taken) => libraryTab.planFor(bars, taken),
+  });
+  const openProfile = () => {
+    wb.toggleDaw(true);
+    wb.daw.open(profileTab);
+  };
   // drop audio anywhere: it becomes an example
   const audio = /\.(wav|mp3|flac|ogg|oga|m4a|mp4|aac|aif|aiff|caf)$/i;
   window.addEventListener('dragover', (e) => {
@@ -227,6 +238,10 @@ async function main() {
   });
   openMixer();
   openArrange();
+  // a project that has a profile opens on it: filling its slots is the work
+  void store.loadProfile().then(() => {
+    if (store.profile?.exists) wb.daw.open(profileTab);
+  });
   wb.daw.setEmpty(el('div', { class: 'welcome-inner' }, [button('Arrange', openArrange, { cls: 'btn big', icon: 'arrange' })]));
 
   // ── side views and panel ─────────────────────────────────────────────
@@ -253,6 +268,7 @@ async function main() {
     wb.center.activate(chat);
     chat.focus();
   });
+  wb.addAction('profile', 'Profile: the track as slots to fill, and the plans under them', 'profile', openProfile);
   wb.addAction('arrange', 'Arrange', 'arrange', () => {
     wb.toggleDaw(true);
     openArrange();
@@ -579,6 +595,11 @@ async function main() {
         break;
       case 'session':
         void store.loadSession();
+        // what fills a slot is read off the session
+        void store.loadProfile();
+        break;
+      case 'profile':
+        void store.loadProfile();
         break;
       case 'arrange':
         arrange.arrangeEvent(ev as unknown as { state: string; fraction?: number; what?: string; error?: string });
@@ -601,6 +622,7 @@ async function main() {
         break;
       case 'file':
         void store.loadTree();
+        if (ev.path === 'track.profile') void store.loadProfile();
         break;
       case 'set':
         store.setActivity = null;

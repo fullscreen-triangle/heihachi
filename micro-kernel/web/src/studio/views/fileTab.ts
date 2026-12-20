@@ -133,21 +133,23 @@ export class FileTab implements Tab {
   }
 
   private schedule(ms = 350) {
-    if (this.language !== 'sangoma' && this.language !== 'mishima' && this.language !== 'plan' && this.language !== 'edit') return;
+    if (this.language !== 'sangoma' && this.language !== 'mishima' && this.language !== 'plan' && this.language !== 'edit' && this.language !== 'profile') return;
     if (this.ran) return;
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => void this.check(), ms);
   }
 
   private async check() {
-    const lang = this.language as 'sangoma' | 'mishima' | 'plan' | 'edit';
+    const lang = this.language as 'sangoma' | 'mishima' | 'plan' | 'edit' | 'profile';
     try {
       const r =
         lang === 'plan'
           ? await this.store.api.checkPlan(this.source)
           : lang === 'edit'
             ? await this.store.api.checkEdit(this.source)
-            : await this.store.api.check(lang, this.source);
+            : lang === 'profile'
+              ? await this.store.api.checkProfile(this.source)
+              : await this.store.api.check(lang, this.source);
       const markers = r.diagnostics.map((d) => ({
         severity: d.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
         message: `${d.message}\nremedy: ${d.remedy}`,
@@ -164,9 +166,10 @@ export class FileTab implements Tab {
       const warnings = r.diagnostics.length - errors;
       const plan = lang === 'plan' && 'summary' in r ? (r as unknown as { summary: string[]; seconds: number }) : null;
       const edit = lang === 'edit' && 'summary' in r ? (r as unknown as { summary: string[] }) : null;
-      this.status.title = (plan ?? edit)?.summary.join('\n') ?? '';
+      const slots = lang === 'profile' && 'summary' in r ? (r as unknown as { summary: string[] }) : null;
+      this.status.title = (plan ?? edit ?? slots)?.summary.join('\n') ?? '';
       this.status.textContent = r.accepted
-        ? `${plan ? `${plan.summary.length} pass${plan.summary.length === 1 ? '' : 'es'}, ${Math.round(plan.seconds)} s of listening · ` : ''}${edit ? `would make ${edit.summary.length} change${edit.summary.length === 1 ? '' : 's'} · ` : ''}${
+        ? `${plan ? `${plan.summary.length} pass${plan.summary.length === 1 ? '' : 'es'}, ${Math.round(plan.seconds)} s of listening · ` : ''}${edit ? `would make ${edit.summary.length} change${edit.summary.length === 1 ? '' : 's'} · ` : ''}${slots ? `${slots.summary.length} slot${slots.summary.length === 1 ? '' : 's'} · ` : ''}${
             warnings ? `accepted · ${warnings} warning${warnings > 1 ? 's' : ''}` : 'accepted'
           }`
         : `refused · ${errors} error${errors !== 1 ? 's' : ''}`;

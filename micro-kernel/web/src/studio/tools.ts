@@ -23,7 +23,7 @@ export interface ToolHost {
 }
 
 /** Whether a tool changes the project, and so needs approval. */
-export const CHANGES = new Set(['write_file', 'write_edit', 'undo_edit', 'tag', 'tag_samples']);
+export const CHANGES = new Set(['write_file', 'write_edit', 'undo_edit', 'tag', 'tag_samples', 'plan_slot', 'fill_slot']);
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
@@ -209,6 +209,7 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
       if (args.language === 'plan') return api.checkPlan(String(args.source));
       if (args.language === 'edit') return api.checkEdit(String(args.source));
       if (args.language === 'sketch') return api.post('/api/app/sketch/check', { source: String(args.source) });
+      if (args.language === 'profile') return api.checkProfile(String(args.source));
       return api.check(args.language as 'sangoma' | 'mishima', String(args.source));
     case 'find_samples': {
       const q: Record<string, unknown> = {};
@@ -273,6 +274,88 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
         notes: rep.notes,
         audition: args.audition === false ? 'not played' : 'playing: the reference, yours, yours with the proposal, the whole mix with it',
       };
+    }
+    case 'get_profile': {
+      const p = await api.profile();
+      if (!p.exists) return { exists: false, note: 'this project has no track.profile yet: plan_slot with a slot name starts one' };
+      return {
+        name: p.name,
+        filled: `${p.filled} of ${p.of} slots`,
+        slots: p.slots.map((s) => ({
+          slot: s.name,
+          state: s.state,
+          filled_by: s.filled_by,
+          where: s.where?.text,
+          wants: s.wants,
+          notes: s.notes,
+          can_be_heard: !!s.audition,
+          plans: s.plans.map((x) => ({
+            plan: x.name,
+            state: x.state,
+            problem: x.problem,
+            notes: x.notes,
+            lines: x.lines,
+            ran_as: x.ran?.file,
+            sounds_in_the_slots_bars: x.sounds,
+            heard: x.heard ? compact(x.heard) : undefined,
+          })),
+        })),
+        diagnostics: p.diagnostics.map((d) => `line ${d.line}: ${d.message} (${d.remedy})`),
+      };
+    }
+    case 'plan_slot': {
+      const slot = String(args.slot ?? '').trim();
+      if (!slot) return { error: 'give the slot\'s name' };
+      const lines = Array.isArray(args.lines) ? args.lines.map(String).flatMap((l) => l.split('\n')).filter((l) => l.trim()) : [];
+      const plan = args.plan ? { name: String(args.plan), note: args.plan_note ? String(args.plan_note) : undefined, lines } : undefined;
+      if (!plan && lines.length) return { error: 'lines belong to a plan: give the plan a name' };
+      const detail = [
+        `slot ${slot}${args.where ? ` (${args.where})` : ''}`,
+        plan ? `plan ${plan.name}${plan.note ? `: ${plan.note}` : ''}` : '',
+        ...lines.map((l) => `  ${l}`),
+      ]
+        .filter(Boolean)
+        .join('\n');
+      if (!(await host.approve(plan ? `Plan for ${slot}` : `Add the slot ${slot}`, detail))) return { written: false, reason: 'the user declined' };
+      const r = await api.planSlot({
+        slot,
+        where: args.where ? String(args.where) : undefined,
+        wants: Array.isArray(args.wants) ? args.wants.map(String) : undefined,
+        note: args.note ? String(args.note) : undefined,
+        plan,
+      });
+      host.fileWritten('track.profile', r.profile.source);
+      await store.loadProfile();
+      const s = r.profile.slots.find((x) => x.name === slot);
+      const x = s?.plans.find((q) => q.name === r.plan);
+      return { written: true, slot, slot_state: s?.state, plan: r.plan, plan_state: x?.state, problem: x?.problem, can_be_heard: !!s?.audition };
+    }
+    case 'hear_slot': {
+      const p = await api.profile();
+      const s = p.slots.find((x) => x.name === String(args.slot));
+      if (!s) return { played: false, error: `no slot ${args.slot}`, slots: p.slots.map((x) => x.name) };
+      if (!s.audition) return { played: false, error: 'the slot has no bars: add `where bars A-B` under it' };
+      if (!host.playPlan) return { played: false, error: 'plans cannot be played here' };
+      const report = await host.playPlan(s.audition, `slot ${s.name}`);
+      await store.loadProfile();
+      return {
+        played: true,
+        passes: report.passes.map((x) => ({ pass: x.name, loops: x.play, ...compact(x.measurements) })),
+        not_heard: s.plans.filter((x) => x.state === 'words' || x.state === 'refused').map((x) => ({ plan: x.name, state: x.state, problem: x.problem })),
+      };
+    }
+    case 'fill_slot': {
+      const slot = String(args.slot ?? '');
+      const plan = String(args.plan ?? '');
+      const p = await api.profile();
+      const x = p.slots.find((s) => s.name === slot)?.plans.find((q) => q.name === plan);
+      if (!x) return { filled: false, error: `no plan ${plan} under slot ${slot}` };
+      if (!x.lines.length) return { filled: false, error: 'the plan is words so far: write its lines with plan_slot first' };
+      if (!(await host.approve(`Run ${slot}: ${plan}`, x.lines.join('\n')))) return { filled: false, reason: 'the user declined' };
+      const r = await api.fillSlot(slot, plan, 'assistant');
+      await store.loadAll();
+      const s = r.profile.slots.find((q) => q.name === slot);
+      return { ran_as: r.file, slot_state: s?.state, filled: s?.state === 'filled', note: s?.state === 'outside' ? 'it ran, but nothing it names sounds in the slot\'s bars: the slot is not filled' : undefined };
     }
     case 'play_plan': {
       const source = args.source ? String(args.source) : args.path ? (await api.readFile(String(args.path))).source : '';

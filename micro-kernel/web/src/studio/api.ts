@@ -309,6 +309,47 @@ export interface Info {
 }
 
 /** One run of an edit script: which file, what each line did. */
+/** A plan under a slot of the profile (daw/profile.rs). */
+export interface ProfilePlan {
+  name: string;
+  line: number;
+  notes: string[];
+  /** Lines of an edit script. */
+  lines: string[];
+  state: 'words' | 'written' | 'refused' | 'heard' | 'ran';
+  problem?: string;
+  ran?: { file: string; at: string; by: string };
+  tracks: string[];
+  sounds?: boolean;
+  /** The meters of the last audition that rendered exactly these lines. */
+  heard?: Measurement[];
+}
+
+export interface ProfileSlot {
+  name: string;
+  line: number;
+  where?: { from: number; to: number; bars: [number, number]; text: string };
+  wants: string[];
+  notes: string[];
+  state: 'open' | 'planned' | 'filled' | 'outside';
+  filled_by?: string;
+  plans: ProfilePlan[];
+  /** A .plan that plays the slot's bars as they are, then under each plan not yet run. */
+  audition?: string;
+}
+
+/** The track as slots to fill: `track.profile`, with what the project says about it. */
+export interface TrackProfile {
+  exists: boolean;
+  path: string;
+  name: string;
+  slots: ProfileSlot[];
+  filled: number;
+  of: number;
+  diagnostics: Diagnostic[];
+  source: string;
+}
+
 export interface EditRun {
   file: string;
   done: string[];
@@ -525,6 +566,13 @@ export class Api {
   exampleProfile = (slug: string, pick: { region?: string; hits?: string; start?: number; end?: number }) =>
     this.post<{ what: string; bands: number[]; profile: Profile }>(`/api/app/examples/${slug}/profile`, pick);
   match = (req: MatchRequest) => this.post<MatchReport>('/api/app/match', req);
+  profile = () => this.get<TrackProfile>('/api/app/profile');
+  checkProfile = (source: string) => this.post<CheckResult & { summary: string[] }>('/api/app/profile/check', { source });
+  /** Add a slot (when the profile has none of that name) and a plan under it. */
+  planSlot = (body: { slot: string; where?: string; wants?: string[]; note?: string; plan?: { name: string; note?: string; lines: string[] } }) =>
+    this.post<{ plan: string | null; profile: TrackProfile }>('/api/app/profile/plan', body);
+  /** Run a plan's lines as one edit script. */
+  fillSlot = (slot: string, plan: string, by: 'you' | 'assistant' = 'you') => this.post<{ file: string; profile: TrackProfile }>('/api/app/profile/fill', { slot, plan, by });
   checkPlan = (source: string) => this.post<CheckResult & { summary: string[]; seconds: number }>('/api/app/plan/check', { source });
   renderPlan = (source: string) => this.post<PlanReport>('/api/app/plan/render', { source });
   /** The session a render heard; null for renders made before they kept one. */

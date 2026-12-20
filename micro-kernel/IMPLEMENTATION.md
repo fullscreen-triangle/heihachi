@@ -213,6 +213,42 @@ clock, so loops and passes join without gaps. The example plan's drop-out pass
 matches the pass before it bit for bit up to 0:17, and differs by exactly the muted
 drum loop after.
 
+A pass also takes lines of an edit script, each written `edit <statement>`. Their
+grammar is checked when the plan is read. When the pass is rendered, `plan::realise`
+runs them on a copy of the session with `edit::dry_run`, writes the samples they cut
+to a scratch folder beside the passes and points the new tracks there. Nothing is
+written to the session or to the project's samples folder, and the scratch folder is
+removed after the render. A track a pass made can be the target of that pass's
+changes, and `keep` carries the edit lines with the changes.
+
+**The profile** (`daw/profile.rs`, `app/profile.rs`, `track.profile`,
+`heihachi profile`; the guide is [docs/profile.md](docs/profile.md)). The profile
+is the track as slots to fill. A slot has a name and any of `where` (its bars, read
+with the plan's `span`), `wants` (the library's families and parts) and `note`.
+Under it sit plans: a name, notes, and statements of an edit script that have not
+run. The file holds no state. `profile::view` computes it from the session and the
+edit journal:
+
+- A plan ran when the journal holds an entry whose hash is that of the script
+  `run_new` would write for the title `<slot>: <plan>` and the plan's lines
+  (`edit::new_script_sha`). Undo removes the entry, so the plan has not run again.
+- A slot is filled when a plan of it ran and a track that plan names
+  (`edit::tracks_named`) has a clip inside the slot's bars. A plan that ran with no
+  clip there leaves the slot `outside`.
+- A plan that has not run is `words` (no lines), `refused` (a statement does not
+  parse, a file it names is missing, or a track it makes exists), `heard`, or
+  `written`. It is `heard` when `bounces/plans/slot-<name>/plan.json` holds a pass
+  of its name whose edit lines equal the plan's lines; that pass's meters are
+  returned with the plan.
+
+`view` also writes each slot's audition: a `.plan` with a pass as it is and a pass
+per plan that has lines and has not run, its lines as `edit` lines. The page plays
+it with the plan player. `/api/app/profile/plan` adds a slot or a plan to the file
+by inserting lines after the slot's last line; no other line moves.
+`/api/app/profile/fill` runs a plan through `run_edit`, like any edit script. In
+Samples, `N` writes the lines `P` would run as a plan under a slot, placed over the
+slot's bars.
+
 **Margins.** A construct named `master`, a bus id (also `<id>_bus`, singular or
 plural) or a track id is bound to that bounce. Target names are mapped to measurement
 channels (`integrated` → `loudness.integrated`, `true_peak`, `lra`, `crest`,
@@ -254,7 +290,10 @@ returns each pass's measurements), and the three changes, `write_file`,
 `patch_session` and `tag`. A change shows an Approve/Decline card, unless the user has ticked
 "apply changes without asking". A loop runs at most 20 model turns per message. For
 DeepSeek, the turn's `reasoning_content` is sent back with its tool calls, as its
-thinking mode asks. After every render, one model is also asked for the distinctions the
+thinking mode asks. The profile adds four tools. `get_profile` reads the slots and
+plans with their states, and `hear_slot` plays a slot under its plans and returns each
+pass's measurements. `plan_slot` and `fill_slot` are changes, and wait for approval
+like the others. After every render, one model is also asked for the distinctions the
 master draws (the constructor rung that Ollama filled before), with quality words
 filtered at the boundary.
 
@@ -305,6 +344,8 @@ The daemon prints a pairing token. Paste it into the page and press Pair.
 ```bash
 heihachi check workspace/mishima/recall.mma   # diagnostics; exits 1 if refused
 heihachi observe "D:\FL Renders\bounce_v17.wav"
+heihachi plan <project folder> plans/example.plan   # render a plan's passes and measure them
+heihachi profile <project folder>             # the slots and plans, with their states
 ```
 
 ---

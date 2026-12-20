@@ -40,6 +40,7 @@ mod library;
 mod live;
 mod midi;
 mod p2p;
+mod profile;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../web/dist"]
@@ -458,6 +459,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(live::routes())
         .merge(library::routes())
         .merge(midi::routes())
+        .merge(profile::routes())
         .with_state(app)
 }
 
@@ -656,7 +658,7 @@ async fn browse(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
 
 // ── files ──────────────────────────────────────────────────────────────
 
-const TEXT: &[&str] = &["sgn", "mma", "plan", "edit", "sketch", "json", "md", "txt", "toml"];
+const TEXT: &[&str] = &["sgn", "mma", "plan", "edit", "sketch", "profile", "json", "md", "txt", "toml"];
 
 /// A path inside the project, refusing escapes, dot-entries and non-text.
 fn project_path(dir: &Path, rel: &str) -> Option<PathBuf> {
@@ -1739,7 +1741,7 @@ async fn render_plan(State(app): State<Arc<App>>, headers: HeaderMap, Json(body)
         let mut notes = Vec::new();
         for (k, pass) in plan.passes.iter().enumerate() {
             broadcast(&app2, serde_json::json!({ "kind": "plan", "state": "rendering", "pass": k, "of": plan.passes.len(), "name": pass.name }));
-            let variant = crate::daw::plan::apply(&session, pass);
+            let variant = crate::daw::plan::realise(&session, pass, &dir, &folder.join("samples"))?;
             let (a, b) = ((pass.start * rate) as u64, (pass.end * rate) as u64);
             let (audio, n) = crate::daw::render::render_range(&variant, a, b, (plan.preroll * rate) as u64)?;
             notes.extend(n);
@@ -1756,11 +1758,14 @@ async fn render_plan(State(app): State<Arc<App>>, headers: HeaderMap, Json(body)
                 "end": pass.end,
                 "play": pass.play,
                 "changes": pass.changes.iter().map(|c| c.text.clone()).collect::<Vec<_>>(),
+                "edits": pass.edits,
                 "summary": lines.get(k),
                 "url": format!("/media/plan/{slug}/{file}"),
                 "measurements": ms,
             }));
         }
+        // the passes are rendered: the samples their edit lines cut are not kept
+        let _ = std::fs::remove_dir_all(folder.join("samples"));
         let report = serde_json::json!({ "name": plan.name, "slug": slug, "passes": passes, "notes": notes, "diagnostics": result.diagnostics });
         let _ = std::fs::write(folder.join("plan.json"), serde_json::to_vec_pretty(&report).unwrap_or_default());
         Ok(report)
@@ -1771,6 +1776,8 @@ async fn render_plan(State(app): State<Arc<App>>, headers: HeaderMap, Json(body)
         Ok(mut report) => {
             report["seconds"] = serde_json::json!(started.elapsed().as_secs_f64());
             broadcast(&app, serde_json::json!({ "kind": "plan", "state": "rendered", "name": report["name"] }));
+            // a slot's audition: its plans are now heard
+            broadcast(&app, serde_json::json!({ "kind": "profile" }));
             Json(report).into_response()
         }
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),

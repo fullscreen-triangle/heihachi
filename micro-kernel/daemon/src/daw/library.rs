@@ -325,6 +325,28 @@ const PARTS: &[(&[&str], &str, &str)] = &[
     (&["effects", "effect", "fx", "sfx", "riser", "risers", "impact", "impacts", "sweep", "noise", "foley", "texture"], "fx", ""),
 ];
 
+/// The families a sample can belong to, in the order the table names them.
+pub fn families() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for (_, fam, _) in PARTS {
+        if !out.contains(fam) {
+            out.push(fam);
+        }
+    }
+    out
+}
+
+/// The parts a sample can be, in the order the table names them.
+pub fn parts() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for (_, _, part) in PARTS {
+        if !part.is_empty() && !out.contains(part) {
+            out.push(part);
+        }
+    }
+    out
+}
+
 /// Family and part from the folders (deepest first), then the name's words.
 pub fn classify(folders: &[String], stem: &str) -> (String, String) {
     let mut family = String::new();

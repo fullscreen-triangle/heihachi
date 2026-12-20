@@ -140,6 +140,14 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// A project's profile (track.profile): its slots and plans, with the
+    /// state the session and the edit journal give each. Reads only.
+    Profile {
+        project: PathBuf,
+        /// Print it as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -189,6 +197,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Touchpad { watch } => touchpad(watch).await,
         Command::Analyse { files, json } => analyse(&files, json),
         Command::Plan { project, file, out, check } => plan(project, file, out, check),
+        Command::Profile { project, json } => profile(project, json),
         Command::Hits { file, from, to } => {
             use heihachi_daemon::daw::examples;
             let (audio, rate, _) = examples::decode(&file).map_err(anyhow::Error::msg)?;
@@ -226,7 +235,7 @@ fn plan(dir: PathBuf, file: PathBuf, out: Option<PathBuf>, check_only: bool) -> 
     let rate = p.session.sample_rate as f64;
     for (k, pass) in pl.passes.iter().enumerate() {
         let t = std::time::Instant::now();
-        let variant = plan::apply(&p.session, pass);
+        let variant = plan::realise(&p.session, pass, &dir, &folder.join("samples")).map_err(anyhow::Error::msg)?;
         let (audio, _) = render::render_range(&variant, (pass.start * rate) as u64, (pass.end * rate) as u64, (pl.preroll * rate) as u64).map_err(anyhow::Error::msg)?;
         let path = folder.join(format!("pass-{}.wav", k + 1));
         render::write_wav(&path, p.session.sample_rate, &audio).map_err(anyhow::Error::msg)?;
@@ -241,6 +250,41 @@ fn plan(dir: PathBuf, file: PathBuf, out: Option<PathBuf>, check_only: bool) -> 
             v("loudness.true_peak"),
             v("spectrum.centroid")
         );
+    }
+    // the samples the passes' edit lines cut are not kept
+    let _ = std::fs::remove_dir_all(folder.join("samples"));
+    Ok(())
+}
+
+fn profile(dir: PathBuf, json: bool) -> anyhow::Result<()> {
+    use heihachi_daemon::daw::{profile, Project};
+    let p = Project::open(&dir).map_err(anyhow::Error::msg)?;
+    let source = std::fs::read_to_string(profile::path(&dir)).ok();
+    let v = profile::view(source.as_deref(), &p.session, &dir);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    if !v.exists {
+        println!("  {} has no {} yet", dir.display(), profile::FILE);
+        return Ok(());
+    }
+    for d in &v.diagnostics {
+        println!("  {}:{}: {:?} [{}] {} -- {}", profile::FILE, d.line, d.severity, d.rule, d.message, d.remedy);
+    }
+    println!("  {}: {} of {} slots filled", if v.name.is_empty() { "profile" } else { v.name.as_str() }, v.filled, v.of);
+    for s in &v.slots {
+        let bars = s.span.as_ref().map(|w| format!("  {}", w.text)).unwrap_or_default();
+        println!("  [{}] {}{bars}", s.state, s.name);
+        for x in &s.plans {
+            let extra = match (&x.ran, &x.problem, x.sounds) {
+                (Some(r), _, Some(false)) => format!("  {} (silent in the slot's bars)", r.file),
+                (Some(r), _, _) => format!("  {}", r.file),
+                (None, Some(why), _) => format!("  {why}"),
+                _ => String::new(),
+            };
+            println!("      {:<8} {}{extra}", x.state, x.name);
+        }
     }
     Ok(())
 }

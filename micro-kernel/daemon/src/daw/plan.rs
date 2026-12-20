@@ -30,7 +30,17 @@
 //!   range 1:30 to 1:35                  a pass can loop somewhere else
 //!   djembe-drums: reverb size 0.7 mix 0.35
 //!   play 2
+//!
+//! pass with the second kick under it
+//!   edit sample k2 = file "C:/samples/Kick_07.wav" 0s to 0.4s
+//!   edit track k2 = sample k2 bus drums at bar 9, bar 9.5625
+//!   k2: gain -3                         a track the pass made can be changed
+//!   play 2
 //! ```
+//!
+//! `edit <statement>` is one line of an edit script (docs/edits.md), heard
+//! in this pass only: samples are cut and placed, clips moved, on a copy of
+//! the session. Nothing is written to the session or to `samples/`.
 //!
 //! Targets: a track id, `bus <id>`, `master`, or a quoted phrase that the tag
 //! graph resolves within the pass's range ("the hats" means the hats that
@@ -52,7 +62,7 @@ use super::tags;
 use crate::lang::{CheckResult, Diagnostic, Severity};
 
 pub const KEYWORDS: &[&str] = &[
-    "plan", "range", "preroll", "pass", "play", "keep", "loop", "to", "from", "bar", "bars", "bus", "master", "mute", "drop",
+    "plan", "range", "preroll", "pass", "play", "keep", "edit", "loop", "to", "from", "bar", "bars", "bus", "master", "mute", "drop",
     "solo", "gain", "pan",
 ];
 pub const EFFECTS: &[&str] = &["eq", "compressor", "saturate", "delay", "reverb", "width", "limiter", "clip"];
@@ -97,6 +107,9 @@ pub struct Pass {
     /// Times to play it; 0 means until stopped.
     pub play: u32,
     pub changes: Vec<Change>,
+    /// Edit statements heard in this pass only, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,7 +153,7 @@ fn time(words: &[&str], s: &Session, end: bool) -> Option<(f64, usize)> {
 }
 
 /// `<time> to <time>`, `<time> - <time>`, `bars A-B`, `bar A to bar B`.
-fn span(words: &[&str], s: &Session) -> Result<(f64, f64), String> {
+pub(crate) fn span(words: &[&str], s: &Session) -> Result<(f64, f64), String> {
     if words.first() == Some(&"bars") {
         let (a, b) = words.get(1).and_then(|x| x.split_once(['-', '–'])).ok_or("write bars as `bars 11-14`")?;
         let a: f64 = a.parse().map_err(|_| "bars must be numbers")?;
@@ -218,6 +231,8 @@ struct Ctx<'a> {
     session: &'a Session,
     graph: Option<&'a tags::Graph>,
     diags: Vec<Diagnostic>,
+    /// Tracks the pass being read makes with its `edit` lines.
+    made: Vec<String>,
 }
 
 impl Ctx<'_> {
@@ -286,7 +301,7 @@ impl Ctx<'_> {
                     Vec::new()
                 }
             }
-        } else if s.tracks.iter().any(|t| t.id == raw) {
+        } else if s.tracks.iter().any(|t| t.id == raw) || self.made.iter().any(|t| t == raw) {
             vec![Target::Track(raw.into())]
         } else {
             let near: Vec<&str> = s
@@ -402,7 +417,7 @@ impl Ctx<'_> {
 
 /// Read a plan. Errors stop it from playing; warnings do not.
 pub fn parse(source: &str, session: &Session, graph: Option<&tags::Graph>) -> (Option<Plan>, CheckResult) {
-    let mut cx = Ctx { session, graph, diags: Vec::new() };
+    let mut cx = Ctx { session, graph, diags: Vec::new(), made: Vec::new() };
     let mut name = String::new();
     let mut preroll = 2.0;
     let mut range: Option<(f64, f64)> = None;
@@ -413,6 +428,7 @@ pub fn parse(source: &str, session: &Session, graph: Option<&tags::Graph>) -> (O
         play: u32,
         keep: bool,
         lines: Vec<(usize, String)>,
+        edits: Vec<String>,
     }
     let mut raws: Vec<Raw> = Vec::new();
     for (i, full) in source.lines().enumerate() {
@@ -441,7 +457,23 @@ pub fn parse(source: &str, session: &Session, graph: Option<&tags::Graph>) -> (O
                 }
                 Err(e) => cx.err(line, "plan:range", e, "range 0:15 to 0:20, range bars 11-14, or range bar 11 to bar 14"),
             },
-            "pass" => raws.push(Raw { name: if rest.is_empty() { format!("pass {}", raws.len() + 1) } else { rest.to_string() }, line, range: None, play: 1, keep: false, lines: Vec::new() }),
+            "pass" => raws.push(Raw { name: if rest.is_empty() { format!("pass {}", raws.len() + 1) } else { rest.to_string() }, line, range: None, play: 1, keep: false, lines: Vec::new(), edits: Vec::new() }),
+            "edit" => {
+                let Some(p) = raws.last_mut() else {
+                    cx.err(line, "plan:outside-pass", "an `edit` line belongs inside a pass", "start a pass with `pass <name>`");
+                    continue;
+                };
+                if rest.is_empty() {
+                    cx.err(line, "plan:edit", "`edit` needs a statement", "edit track k2 = sample k2 at bar 9 (any line of an edit script)");
+                    continue;
+                }
+                // the statement's grammar is checked here; the session it meets, when the pass is rendered
+                let (_, diags) = super::edit::parse(rest);
+                match diags.into_iter().find(|d| d.severity == Severity::Error) {
+                    Some(d) => cx.err(line, "plan:edit", d.message, d.remedy),
+                    None => p.edits.push(rest.to_string()),
+                }
+            }
             "play" | "loop" => {
                 let Some(p) = raws.last_mut() else {
                     cx.err(line, "plan:outside-pass", "`play` belongs inside a pass", "start a pass with `pass <name>`");
@@ -476,7 +508,7 @@ pub fn parse(source: &str, session: &Session, graph: Option<&tags::Graph>) -> (O
     if raws.is_empty() && cx.diags.iter().all(|d| d.severity != Severity::Error) {
         // a plan with only a range plays it once, as it is
         if range.is_some() {
-            raws.push(Raw { name: "as it is".into(), line: 1, range: None, play: 1, keep: false, lines: Vec::new() });
+            raws.push(Raw { name: "as it is".into(), line: 1, range: None, play: 1, keep: false, lines: Vec::new(), edits: Vec::new() });
         } else {
             cx.err(1, "plan:empty", "a plan needs a range and at least one pass", "range 0:15 to 0:20, then pass <name> with its changes");
         }
@@ -492,6 +524,9 @@ pub fn parse(source: &str, session: &Session, graph: Option<&tags::Graph>) -> (O
             cx.warn(raw.line, "plan:past-the-end", format!("the range runs to {}, past the song's end ({})", clock(end), clock(song)), "shorten the range");
         }
         let mut changes: Vec<Change> = if raw.keep { passes.last().map(|p| p.changes.clone()).unwrap_or_default() } else { Vec::new() };
+        let mut edits: Vec<String> = if raw.keep { passes.last().map(|p| p.edits.clone()).unwrap_or_default() } else { Vec::new() };
+        edits.extend(raw.edits.iter().cloned());
+        cx.made = super::edit::tracks_made(&edits.join("\n"));
         for (line, text) in &raw.lines {
             let Some((lhs, rhs)) = text.split_once(':').filter(|(l, _)| !l.contains('"') || l.matches('"').count() % 2 == 0) else {
                 continue;
@@ -530,12 +565,41 @@ pub fn parse(source: &str, session: &Session, graph: Option<&tags::Graph>) -> (O
                 }
             }
         }
-        passes.push(Pass { name: raw.name, line: raw.line, start, end, play: raw.play, changes });
+        passes.push(Pass { name: raw.name, line: raw.line, start, end, play: raw.play, changes, edits });
     }
     let accepted = cx.diags.iter().all(|d| d.severity != Severity::Error);
     let result = CheckResult { accepted, diagnostics: cx.diags, declarations: Vec::new() };
     let plan = accepted.then(|| Plan { name: if name.is_empty() { "plan".into() } else { name }, preroll, passes });
     (plan, result)
+}
+
+/// The session a pass plays, with its `edit` lines run first: on a copy of
+/// the session, the samples they cut written under `scratch` (never into the
+/// project's `samples/`) and the tracks that play them pointed there.
+pub fn realise(session: &Session, pass: &Pass, dir: &std::path::Path, scratch: &std::path::Path) -> Result<Session, String> {
+    if pass.edits.is_empty() {
+        return Ok(apply(session, pass));
+    }
+    use super::edit;
+    let (out, res) = edit::dry_run(&pass.edits.join("\n"), session, dir);
+    let Some((outcome, samples)) = out else {
+        let d = res.diagnostics.iter().find(|d| d.severity == Severity::Error);
+        return Err(match d {
+            Some(d) => format!("pass {:?}: `{}`: {} ({})", pass.name, pass.edits.get(d.line.saturating_sub(1)).map_or("", |l| l.as_str()), d.message, d.remedy),
+            None => format!("pass {:?}: its edit lines were refused", pass.name),
+        });
+    };
+    let mut s = outcome.session;
+    std::fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
+    for (name, audio) in &samples {
+        let to = scratch.join(format!("{name}.wav"));
+        edit::write_wav(&to, audio, session.sample_rate)?;
+        let real = edit::sample_path(dir, name);
+        for t in s.tracks.iter_mut().filter(|t| std::path::Path::new(&t.file) == real) {
+            t.file = to.display().to_string();
+        }
+    }
+    Ok(apply(&s, pass))
 }
 
 /// The session a pass plays: the plan's changes applied on top.
@@ -614,7 +678,12 @@ pub fn describe(plan: &Plan, session: &Session) -> Vec<String> {
                 clock(p.start),
                 clock(p.end),
                 if p.play == 0 { "looped until stopped".into() } else { format!("{}×", p.play) },
-                if ch.is_empty() { "as it is".into() } else { ch.join("; ") }
+                match (ch.is_empty(), p.edits.len()) {
+                    (true, 0) => "as it is".into(),
+                    (true, n) => format!("{n} edit line{}", if n == 1 { "" } else { "s" }),
+                    (false, 0) => ch.join("; "),
+                    (false, n) => format!("{n} edit line{}; {}", if n == 1 { "" } else { "s" }, ch.join("; ")),
+                }
             )
         })
         .collect()
@@ -676,6 +745,48 @@ mod tests {
         let (plan, r) = parse("range 0:15 to 0:20\npass a\n  sticky-hi-hat: mute\n", &s, None);
         assert!(plan.is_some());
         assert!(r.diagnostics.iter().any(|d| d.rule == "plan:silent-target"));
+    }
+
+    #[test]
+    fn a_pass_takes_edit_lines_and_plays_them_from_a_scratch_folder() {
+        let dir = std::env::temp_dir().join(format!("heihachi-plan-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // one second of a 220 Hz tone to cut from
+        let tone: Vec<f32> = (0..48000).flat_map(|i| { let v = (i as f32 * 220.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5; [v, v] }).collect();
+        let src = dir.join("tone.wav");
+        super::super::edit::write_wav(&src, &tone, 48000).unwrap();
+        let s = session();
+        let text = format!(
+            "range bars 1-2\npass as it is\npass with a stab\n  edit sample stab = file \"{}\" 0s to 0.25s\n  edit track stab = sample stab at bar 1, bar 1.5\n  stab: gain -6\n  play 2\npass and louder\n  keep\n  stab: gain 3\n",
+            src.display().to_string().replace('\\', "/")
+        );
+        let (plan, r) = parse(&text, &s, None);
+        assert!(r.accepted, "{:?}", r.diagnostics);
+        let plan = plan.unwrap();
+        assert!(plan.passes[0].edits.is_empty());
+        assert_eq!(plan.passes[1].edits.len(), 2);
+        // `keep` carries the edit lines and the changes
+        assert_eq!(plan.passes[2].edits.len(), 2);
+        assert_eq!(plan.passes[2].changes.len(), 2);
+        let scratch = dir.join("scratch");
+        let v = realise(&s, &plan.passes[1], &dir, &scratch).unwrap();
+        let t = v.tracks.iter().find(|t| t.id == "stab").expect("the pass made the track");
+        assert_eq!(t.clips.len(), 2);
+        assert!((t.strip.gain_db + 6.0).abs() < 1e-9);
+        // the sample is under the scratch folder, and the project has no samples/
+        assert!(std::path::Path::new(&t.file).starts_with(&scratch) && std::path::Path::new(&t.file).is_file(), "{}", t.file);
+        assert!(!dir.join("samples").exists());
+        // the session itself is as it was
+        assert_eq!(s.tracks.len(), 2);
+        // a statement the session refuses is named with its line
+        let (bad, _) = parse("range bars 1-2\npass a\n  edit track x = sample nothing at bar 1\n", &s, None);
+        let e = realise(&s, &bad.unwrap().passes[0], &dir, &scratch).unwrap_err();
+        assert!(e.contains("nothing"), "{e}");
+        // a statement that is not edit grammar is an error of the plan
+        let (none, r) = parse("range bars 1-2\npass a\n  edit wobble the bass\n", &s, None);
+        assert!(none.is_none() && r.diagnostics.iter().any(|d| d.rule == "plan:edit"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

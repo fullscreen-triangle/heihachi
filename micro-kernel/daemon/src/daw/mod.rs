@@ -22,6 +22,7 @@ pub mod import;
 pub mod library;
 pub mod pad;
 pub mod plan;
+pub mod profile;
 pub mod render;
 pub mod session;
 pub mod sketch;
