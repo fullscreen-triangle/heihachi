@@ -41,6 +41,7 @@ mod live;
 mod midi;
 mod p2p;
 mod profile;
+mod shape;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../web/dist"]
@@ -460,6 +461,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(library::routes())
         .merge(midi::routes())
         .merge(profile::routes())
+        .merge(shape::routes())
         .with_state(app)
 }
 

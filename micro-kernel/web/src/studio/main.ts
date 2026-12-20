@@ -28,6 +28,8 @@ import { graphView, marginsPanel, outputPanel, problemsPanel, rendersView } from
 import { tagsView } from './views/tags';
 import { LibraryTab } from './views/library';
 import { ProfileTab } from './views/profile';
+import { ShapeTab } from './views/shape';
+import { Ribbons } from './ribbons';
 import { ExamplesTab } from './views/examples';
 import { quitPage, settingsDialog, welcomeDialog } from './views/settings';
 import { button, icon, Workbench } from './workbench';
@@ -217,6 +219,20 @@ async function main() {
     wb.toggleDaw(true);
     wb.daw.open(profileTab);
   };
+  // the shape: what is selected as a solid, its chain as cuts on it
+  const shapeTab = new ShapeTab(store, {
+    libraryMake: (ent, bars, taken) => libraryTab.makeFor(ent, bars, taken),
+    openProfile,
+  });
+  const openShape = () => {
+    wb.toggleDaw(true);
+    wb.daw.open(shapeTab);
+    shapeTab.el.focus({ preventScroll: true });
+  };
+  // ribbons: the selected thing joined to its other faces, across the columns
+  const ribbons = new Ribbons(store, wb.root);
+  ribbons.provide((ent) => (wb.daw.active === arrange ? arrange.anchors(ent) : []));
+  ribbons.provide((ent) => (wb.center.active instanceof FileTab ? wb.center.active.anchors(ent) : []));
   // drop audio anywhere: it becomes an example
   const audio = /\.(wav|mp3|flac|ogg|oga|m4a|mp4|aac|aif|aiff|caf)$/i;
   window.addEventListener('dragover', (e) => {
@@ -269,6 +285,7 @@ async function main() {
     chat.focus();
   });
   wb.addAction('profile', 'Profile: the track as slots to fill, and the plans under them', 'profile', openProfile);
+  wb.addAction('shape', 'Shape (D): what is selected as a solid, and its chain as cuts you drag on it', 'shape', openShape);
   wb.addAction('arrange', 'Arrange', 'arrange', () => {
     wb.toggleDaw(true);
     openArrange();
@@ -488,6 +505,7 @@ async function main() {
       if (player.source !== 'reference') player.load(revision);
     });
     void store.loadTree();
+    store.loadLinks();
   };
   let watching = 0;
   const checkRender = async () => {
@@ -546,7 +564,7 @@ async function main() {
     wb.center.activate(chat);
     chat.focus();
   });
-  wb.statusbar.append(statusConn, statusRender, el('span', { class: 'grow' }), statusMaster, statusRecord, statusAssist);
+  wb.statusbar.append(statusConn, statusRender, ribbons.chip, el('span', { class: 'grow' }), statusMaster, statusRecord, statusAssist);
   const drawStatus = () => {
     statusConn.textContent = api.connected ? '● kernel' : '○ reconnecting…';
     statusConn.className = `sb-item ${api.connected ? '' : 'warn'}`;
@@ -597,9 +615,14 @@ async function main() {
         void store.loadSession();
         // what fills a slot is read off the session
         void store.loadProfile();
+        store.loadLinks();
         break;
       case 'profile':
         void store.loadProfile();
+        store.loadLinks();
+        break;
+      case 'edits':
+        store.loadLinks();
         break;
       case 'arrange':
         arrange.arrangeEvent(ev as unknown as { state: string; fraction?: number; what?: string; error?: string });
@@ -623,6 +646,7 @@ async function main() {
       case 'file':
         void store.loadTree();
         if (ev.path === 'track.profile') void store.loadProfile();
+        store.loadLinks();
         break;
       case 'set':
         store.setActivity = null;
@@ -661,6 +685,9 @@ async function main() {
     } else if (e.key.toLowerCase() === 'l' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       toggleLoop();
+    } else if (e.key.toLowerCase() === 'd' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      openShape();
     } else if (e.key.toLowerCase() === 'a' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
       player.ab();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {

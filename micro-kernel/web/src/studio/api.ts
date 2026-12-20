@@ -350,6 +350,70 @@ export interface TrackProfile {
   source: string;
 }
 
+/** One link between two things of the project, and why it holds (daw/links.rs). */
+export interface Link {
+  a: string;
+  b: string;
+  why: string;
+}
+
+/** The shape of a sound over a stretch (daw/shape.rs): all levels in dBFS. */
+export interface ShapeData {
+  seconds: number;
+  rate: number;
+  cols: number;
+  /** Band centres in Hz, low to high. */
+  bands: number[];
+  /** The surface: grid[col * bands.length + band]. */
+  grid: number[];
+  /** The envelope: each slice's sample peak, and its RMS. */
+  peak: number[];
+  rms: number[];
+  /** Each band's highest level. */
+  spectrum: number[];
+  peak_db: number;
+  rms_db: number;
+  crest_db: number;
+  decay_s: number;
+}
+
+export interface ShapeSide {
+  shape: ShapeData;
+  chain: Insert[];
+  gain_db: number;
+}
+
+export interface ShapeReport {
+  target: string;
+  from: number;
+  to: number;
+  bars: [number, number];
+  tempo: number;
+  before: ShapeSide;
+  /** With the lines run; absent when nothing changes. */
+  after?: ShapeSide | null;
+  /** The whole script of the change. */
+  lines: string[];
+  chain_lines: string[];
+  done: string[];
+  /** The id the two sides' audio is served under. */
+  heard: number;
+  elapsed_ms: number;
+}
+
+export interface ShapeRequest {
+  target: string;
+  make?: string[];
+  remake?: string[];
+  /** The chain wanted: inserts, each with `was` (its number in the strip's chain) unless new. */
+  chain?: (Insert & { was?: number })[];
+  /** Inserts to put after the strip's own, when `chain` is left out. */
+  add?: Insert[];
+  gain_db?: number;
+  from?: number;
+  to?: number;
+}
+
 export interface EditRun {
   file: string;
   done: string[];
@@ -573,6 +637,11 @@ export class Api {
     this.post<{ plan: string | null; profile: TrackProfile }>('/api/app/profile/plan', body);
   /** Run a plan's lines as one edit script. */
   fillSlot = (slot: string, plan: string, by: 'you' | 'assistant' = 'you') => this.post<{ file: string; profile: TrackProfile }>('/api/app/profile/fill', { slot, plan, by });
+  /** The shape of a strip, as it is and under the chain wanted. Reads only. */
+  shape = (req: ShapeRequest) => this.post<ShapeReport>('/api/app/shape', req);
+  /** One side of the last shape, to play. */
+  shapeAudio = (id: number, side: 'before' | 'after') => this.media(`/api/app/shape/audio?id=${id}&side=${side}`);
+  links = () => this.get<{ links: Link[] }>('/api/app/links');
   checkPlan = (source: string) => this.post<CheckResult & { summary: string[]; seconds: number }>('/api/app/plan/check', { source });
   renderPlan = (source: string) => this.post<PlanReport>('/api/app/plan/render', { source });
   /** The session a render heard; null for renders made before they kept one. */

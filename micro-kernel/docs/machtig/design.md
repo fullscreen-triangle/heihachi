@@ -587,3 +587,58 @@ contribute changes to the live set from where they are.
       In Chromium (21 checks), a plan is in the file 23 to 72 ms after Enter in
       Samples and heard 4.5 to 6.1 s after Hear. After Fill the tab reads 1 of 2 slots
       filled.
+12. Ribbons and the shape. Asked 2026-12-20. Ribbons join a selected item in one
+    column with the other columns. A panel draws the selected item in three
+    dimensions, so that a chain of inserts is worked on as geometry. The cuts become
+    code and tasks.
+    **Done 2026-12-20** (`daemon/src/daw/shape.rs`, `daemon/src/daw/links.rs`,
+    `daemon/src/app/shape.rs`, `web/src/studio/views/shape.ts`,
+    `web/src/studio/ribbons.ts`; the guide is `docs/shape.md`).
+    - *One selection.* A click on anything a view draws selects it: a track, a bus,
+      the master, a file, a library sample, a slot, a plan, a section. The same thing
+      has one name in every column.
+    - *Links are read, not stored* (`links::build`). They come from the session, the
+      edit scripts with the journal, the profile, the plan, sketch and Sangoma files,
+      and the two newest render reports. Each link says why it holds.
+    - *Ribbons* run from the selection to each place a linked thing shows in another
+      column. A file in a closed folder is reached at its folder and a line scrolled
+      away at the editor's edge, both dashed. What shows nowhere is counted in the
+      status bar.
+    - *The shape* (`shape::analyse`). Three readings of a stretch on one level scale:
+      a surface of time by frequency, the envelope, and the spectrum. A band is read
+      through a band-pass with unity gain at its centre, so a tone stands at its own
+      level on all three. The filters are warmed on the quarter second before the
+      stretch. Without that, a stretch that starts inside a sound begins with a click
+      in every band.
+    - *Cuts.* A clipper, a limiter and a compressor are level planes. An equaliser's
+      low cut and high cut are walls across frequency, and its bands are knobs on the
+      spectrum. A library sample's start and end are walls across time. The page
+      sends the chain it wants; `shape::chain_lines` writes the edit lines.
+    - *What is drawn is measured.* The kernel runs the lines on a copy of the session,
+      renders the strip (`render::render_tap`) and reads it again. The side as it is
+      is kept between askings, so a drag renders only the cut side.
+    - *Code and tasks.* Run as an edit runs the lines as one script. Plan keeps them
+      as a plan under a slot of the profile, with the measured peak and crest as its
+      note. A library sample can only be planned: it has no bars of its own.
+    - `heihachi shape` and `heihachi links` print the same from a terminal. The
+      assistant has `get_shape`, which measures and changes nothing.
+    - Measured: 195 kernel tests pass, 9 of them new. The times below are the
+      release build's, against a scratch home that holds a kick loop and a hat.
+
+      | Asked | Time |
+      |---|---|
+      | 67 links | 67 ms |
+      | A loop of 4.49 s as it is, 128 slices of 56 bands | 302 ms |
+      | The same loop with a clipper, each asking | 503 to 588 ms |
+      | A one-shot of 180 ms | 19 ms |
+      | That one-shot cut to half and clipped | 24 ms |
+      | Four bars of the master through an added limiter | 1036 ms |
+
+    - Through the API (32 checks), a clipper plane at -7.2 dBFS takes the loop's peak
+      from -1.22 dBFS to the plane. Its crest goes from 11.31 dB to 6.83 dB. The
+      session holds no insert until the line runs. Undo takes it back, and replaying
+      every script reproduces the session.
+    - In Chromium (40 checks), dragging the plane 45 pixels down moves the ceiling
+      from -4.2 dBFS to -12.2 dBFS, and the peak measured after sits at the plane.
+    - A debug build is not a measure of speed: its clipper needs about 20 s for the
+      same loop. Not exercised: `get_shape` through a live model.

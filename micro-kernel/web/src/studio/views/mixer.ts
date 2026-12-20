@@ -180,7 +180,7 @@ export class MixerTab implements Tab {
     mg: Margin[],
   ): HTMLElement {
     const target = targetOf(kind, id);
-    const node = el('div', { class: `strip ${kind}` });
+    const node = el('div', { class: `strip ${kind}`, 'data-ent': target });
     node.append(el('div', { class: 'strip-colour', style: `background:${colour}` }));
     node.append(el('div', { class: 'strip-name', title: name }, [name]));
 

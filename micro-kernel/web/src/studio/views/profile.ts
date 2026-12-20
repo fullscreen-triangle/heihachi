@@ -180,7 +180,7 @@ export class ProfileTab implements Tab {
 
   private slot(s: ProfileSlot): HTMLElement {
     const path = this.store.profile?.path ?? 'track.profile';
-    const card = el('section', { class: `pf-slot ${s.state}` });
+    const card = el('section', { class: `pf-slot ${s.state}`, 'data-ent': `slot:${s.name}` });
     const name = el('span', { class: 'pf-name', title: 'Open the slot in the profile\'s text' }, [s.name]);
     name.addEventListener('click', () => this.host.openFile(path, s.line));
     const hearing = this.busy === `hear:${s.name}`;
@@ -212,11 +212,11 @@ export class ProfileTab implements Tab {
     const name = el('span', { class: 'pf-plan-name', title: 'Open the plan in the profile\'s text' }, [p.name]);
     name.addEventListener('click', () => this.host.openFile(path, p.line));
     const filling = this.busy === `fill:${s.name}/${p.name}`;
-    const row = el('div', { class: `pf-plan ${p.state}` }, [
+    const row = el('div', { class: `pf-plan ${p.state}`, 'data-ent': `plan:${s.name}/${p.name}` }, [
       el('div', { class: 'pf-plan-head' }, [
         el('span', { class: `pf-state plan ${p.state}`, title: PLAN_TITLES[p.state] }, [p.state]),
         name,
-        p.ran ? el('span', { class: 'pf-ran muted', title: `ran ${p.ran.at} by ${p.ran.by}` }, [p.ran.file]) : null,
+        p.ran ? el('span', { class: 'pf-ran muted', title: `ran ${p.ran.at} by ${p.ran.by}`, 'data-ent': `file:${p.ran.file}` }, [p.ran.file]) : null,
         p.ran && p.sounds === false ? el('span', { class: 'pf-silent', title: 'Its tracks do not sound in the slot\'s bars, so it does not fill the slot.' }, ['silent in the slot\'s bars']) : null,
         el('span', { class: 'grow' }),
         p.state === 'written' || p.state === 'heard'

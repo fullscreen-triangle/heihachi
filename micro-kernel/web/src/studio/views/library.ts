@@ -23,6 +23,7 @@ import { button, icon, type Tab } from '../workbench';
 import { freeId, posWord, slugName } from '../editwords';
 import { SketchRack } from './sketch';
 import { namesIn } from './profile';
+import { pathEnt } from '../ribbons';
 
 const ROW = 24;
 const FAMILIES = ['drums', 'bass', 'synth', 'keys', 'guitar', 'vocal', 'fx', 'other'];
@@ -408,6 +409,19 @@ export class LibraryTab implements Tab {
     return { name, lines: [words.join(' '), `track ${name} = sample ${name} at ${at.join(', ')}`], at: at[0] };
   }
 
+  /**
+   * A sample of the library, named by its file, as the lines that would
+   * make it a track: over `bars`, or once from bar 1 when there are none
+   * (the Shape tab asks, to draw a sample that is not in the song yet).
+   */
+  async makeFor(ent: string, bars: [number, number] | null, taken: string[]): Promise<{ name: string; lines: string[]; label: string; seconds: number } | null> {
+    if (!this.lib) await this.load();
+    const it = this.lib?.items.find((x) => pathEnt(this.fileOf(x)) === ent);
+    if (!it) return null;
+    const placed = await this.placeLines(it, bars ?? [1, 1], taken);
+    return placed ? { name: placed.name, lines: placed.lines, label: stem(it.name), seconds: it.seconds } : null;
+  }
+
   /** The selected sample as a plan for a slot's bars (the profile asks). */
   async planFor(bars: [number, number] | null, taken: string[]): Promise<{ name: string; note: string; lines: string[] } | null> {
     const it = this.current();
@@ -633,7 +647,7 @@ export class LibraryTab implements Tab {
       const it = this.shown[i];
       const tags = this.tagsOf(it.id);
       const playing = this.playing?.id === it.id;
-      const row = el('div', { class: `lib-row${i === this.sel ? ' sel' : ''}${playing ? ' playing' : ''}`, title: it.id }, [
+      const row = el('div', { class: `lib-row${i === this.sel ? ' sel' : ''}${playing ? ' playing' : ''}`, title: it.id, 'data-ent': pathEnt(this.fileOf(it)) }, [
         el('span', { class: 'lib-play' }, [playing ? icon('play', 10) : '']),
         el('span', { class: 'lib-name' }, [stem(it.name)]),
         el('span', { class: 'lib-part muted' }, [it.part || it.family]),
@@ -791,6 +805,8 @@ export class LibraryTab implements Tab {
     this.drawRows();
     this.drawDetail();
     const it = this.shown[i];
+    // the sample is the thing selected: ribbons run to the plans and tracks made from it
+    this.store.select(pathEnt(this.fileOf(it)), 2);
     if (this.autoplay) void this.play(it);
     else void this.buffer(it).then(() => this.drawWave());
     for (const k of [1, 2, 3]) {

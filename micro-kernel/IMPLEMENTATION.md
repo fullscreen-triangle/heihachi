@@ -249,6 +249,48 @@ by inserting lines after the slot's last line; no other line moves.
 Samples, `N` writes the lines `P` would run as a plan under a slot, placed over the
 slot's bars.
 
+**The shape** (`daw/shape.rs`, `app/shape.rs`, `views/shape.ts`, `heihachi shape`;
+the guide is [docs/shape.md](docs/shape.md)). The Shape tab draws the selected
+strip as a solid and its inserts as cuts on it. `shape::analyse` reads three
+things off a stretch of audio, all in dBFS. The surface is each band's peak in each
+slice of time: six bands to the octave from 25 Hz to 16 kHz, at most 128 slices.
+The envelope is each slice's sample peak and RMS. The spectrum is each band's
+highest level. A band is read through two band-pass biquads with unity gain at the
+centre, so a tone stands at its own level on all three.
+
+`render::render_tap` gives the audio: what one strip puts out over a range. The
+master is the mix as heard. A bus is what feeds it, through its own chain. A track
+is its clips through its own chain. For a bus or a track, the mutes and solos of
+other strips are left out.
+
+The page sends the chain it wants, each insert carrying `was` (its number in the
+strip's chain) unless it is new. `shape::chain_lines` writes the edit lines that
+turn one chain into the other. `set insert` lines come first, then `remove insert`
+from the highest number down, then `insert`, then the fader. `shape::shape` runs
+those lines on a copy of the session with `plan::realise_edits`, renders the tap
+again and reads it again. What the page draws after a cut is therefore measured,
+not drawn from the gesture. A sample that is not in the session is drawn through
+the lines that would make it (`make`), and cut by rewriting its `sample` line
+(`remake`). Nothing is written. The audio of the last shape is kept in memory so
+the page can play both sides. The lines reach the session only as an edit script,
+or as a plan under a slot that is filled later.
+
+**Links** (`daw/links.rs`, `web/src/studio/ribbons.ts`, `heihachi links`). One
+thing shows in several columns: a track is a lane, a strip, the file it plays, the
+scripts that changed it and the plan that made it. `links::build` reads those
+relations off the session, the project's edit scripts with the journal, the profile,
+the plan, sketch and Sangoma files, and the two newest render reports. Each link
+names two things and why they belong together. None is stored. Things are named
+`track:<id>`, `bus:<id>`, `master`, `file:<path in the project>`,
+`path:<a file outside it>`, `slot:<name>`, `plan:<slot>/<plan>` and `section:<id>`.
+
+The page keeps one selection (`store.selection`). A view marks what it draws with
+`data-ent`, and a click on a marked element selects it. The arrangement and the
+editor draw without elements, so they give rectangles instead (`provide`). The
+ribbons join the selection to each place a linked thing shows in another column. A
+file in a closed folder is reached at the folder, and a line scrolled away at the
+editor's edge. What shows nowhere is counted in the status bar.
+
 **Margins.** A construct named `master`, a bus id (also `<id>_bus`, singular or
 plural) or a track id is bound to that bounce. Target names are mapped to measurement
 channels (`integrated` → `loudness.integrated`, `true_peak`, `lra`, `crest`,
@@ -265,8 +307,8 @@ output panels sit underneath. The right is a second tab group holding the DAW:
 Arrange (pinned), Mixer and Charts. Both column widths and the panel height are
 dragged with sashes and remembered. The title bar holds the transport, the A/B
 button and Render. A/B swaps between the render and the reference at the same
-position. Keys: F5 render, Space play, A toggles A/B, Ctrl+L chat, Ctrl+J panel,
-Ctrl+B side bar.
+position. Keys: F5 render, Space play, A toggles A/B, D opens the Shape tab on the selection,
+Ctrl+L chat, Ctrl+J panel, Ctrl+B side bar.
 
 **The assistants** (`assist.rs`, `views/assistant.ts`, `tools.ts`). The page keeps
 the conversation in chat-completions form. DeepSeek (`api.deepseek.com`) takes it
@@ -293,7 +335,9 @@ DeepSeek, the turn's `reasoning_content` is sent back with its tool calls, as it
 thinking mode asks. The profile adds four tools. `get_profile` reads the slots and
 plans with their states, and `hear_slot` plays a slot under its plans and returns each
 pass's measurements. `plan_slot` and `fill_slot` are changes, and wait for approval
-like the others. After every render, one model is also asked for the distinctions the
+like the others. `get_shape` measures a strip as it is and through inserts given to
+it, and returns the numbers with the edit lines; it changes nothing. After every
+render, one model is also asked for the distinctions the
 master draws (the constructor rung that Ollama filled before), with quality words
 filtered at the boundary.
 
@@ -346,6 +390,8 @@ heihachi check workspace/mishima/recall.mma   # diagnostics; exits 1 if refused
 heihachi observe "D:\FL Renders\bounce_v17.wav"
 heihachi plan <project folder> plans/example.plan   # render a plan's passes and measure them
 heihachi profile <project folder>             # the slots and plans, with their states
+heihachi shape <project folder> track:kick --insert "clip ceiling_db -6"   # measured as it is and through the insert
+heihachi links <project folder> track:kick    # what it is linked to, and why
 ```
 
 ---

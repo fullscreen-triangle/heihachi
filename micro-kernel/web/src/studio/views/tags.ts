@@ -34,7 +34,7 @@ export function tagsView(store: Store, reveal: () => void): SideView {
   };
 
   const row = (e: TagEntity, indent = false) => {
-    const r = el('div', { class: `tree-row${indent ? ' pad-l' : ''}`, title: e.words.join(' ') }, [
+    const r = el('div', { class: `tree-row${indent ? ' pad-l' : ''}`, title: e.words.join(' '), ...(/^(track|bus|section):/.test(e.id) ? { 'data-ent': e.id } : {}) }, [
       el('span', { class: `kind-dot k-${e.kind}` }),
       el('span', { class: 'ellipsis' }, [e.label]),
       el('span', { class: 'grow' }),

@@ -73,6 +73,7 @@ const TOOL_LABEL: Record<string, (a: Record<string, unknown>) => string> = {
   play_plan: (a) => `playing the plan ${a.path ?? ''}`,
   get_profile: () => 'reading the profile',
   plan_slot: (a) => (a.plan ? `planning ${a.plan} for the slot ${a.slot}` : `adding the slot ${a.slot}`),
+  get_shape: (a) => `measuring the shape of ${a.target}`,
   hear_slot: (a) => `playing the slot ${a.slot} under its plans`,
   fill_slot: (a) => `running ${a.slot}: ${a.plan}`,
   list_examples: () => 'reading the examples and their marks',
@@ -494,7 +495,7 @@ export class ChatTab implements Tab {
             this.store.session = out.session;
             this.store.emit('session');
             void this.store.loadTree();
-            run.replaceWith(el('span', { class: 'as-check ok' }, [`ran as ${out.file}: render (F5) to hear and measure it`]));
+            run.replaceWith(el('span', { class: 'as-check ok', 'data-ent': `file:${out.file}` }, [`ran as ${out.file}: render (F5) to hear and measure it`]));
           } catch (e) {
             run.replaceWith(el('span', { class: 'as-check bad' }, [`refused: ${(e as Error).message}`]));
           }

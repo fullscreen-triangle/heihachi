@@ -86,6 +86,10 @@ the slot's bars end. A one-shot sounds once, at their start. Edit the lines in
 `track.profile` to move its hits, or ask the assistant for another plan next to
 it.
 
+A plan can also come from the Shape tab ([shape.md](shape.md)). There you cut a
+sample or a strip as a solid, and `Plan` keeps the lines of the cut under a slot,
+with the peak and crest measured before and after as its note.
+
 ## What is checked
 
 The file is checked as it is read, and each problem has a remedy.

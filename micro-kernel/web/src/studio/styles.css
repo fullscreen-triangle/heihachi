@@ -650,3 +650,44 @@ pre.ex-script { margin: 0; padding: 6px 8px; background: #151515; border: 1px so
 .lib-plannew { flex: 1 1 120px; }
 .lib-planbars { flex: 0 1 96px; }
 .lib-plannote { flex: 3 1 160px; }
+
+/* ── ribbons: the selected thing joined to its other faces ──────────── */
+.ribbons { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 30; overflow: visible; }
+.ribbons path { fill-opacity: .22; stroke-opacity: .75; stroke-width: 1; }
+.ribbons path.faint { fill-opacity: .08; stroke-opacity: .45; stroke-dasharray: 4 3; }
+.ribbons text { font: 10.5px system-ui, sans-serif; paint-order: stroke; stroke: #1e1e1e; stroke-width: 3px; stroke-linejoin: round; }
+.ent-sel { outline: 1px solid #ffd27a; outline-offset: -1px; background-color: rgba(255, 210, 122, 0.09); }
+.ent-linked { outline: 1px dashed rgba(255, 210, 122, 0.6); outline-offset: -1px; }
+.sb-links { display: inline-flex; align-items: center; gap: 4px; }
+.sb-links .chip-x { color: #fff; }
+.sb-links:empty { display: none; }
+
+/* ── shape: the selected thing as a solid, its chain as cuts ────────── */
+.shape { display: flex; flex-direction: column; min-height: 0; height: 100%; outline: none; }
+.sh-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid #2b2b2b; flex-wrap: wrap; min-height: 34px; }
+.sh-title { font-weight: 600; color: var(--fg-bright); }
+.sh-head .btn.on { background: #0e639c; border-color: #1177bb; }
+.sh-head .btn.toggle { min-width: 118px; }
+.sh-body { display: grid; grid-template-columns: minmax(0, 1fr) 268px; min-height: 0; flex: 1 1 auto; }
+.sh-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sh-view { position: relative; flex: 1 1 auto; min-height: 0; background: #17171a; }
+.sh-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.sh-tip { position: absolute; display: none; pointer-events: none; padding: 2px 6px; background: #000c; border: 1px solid #444; border-radius: 3px; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sh-stats { display: flex; gap: 14px; flex-wrap: wrap; padding: 4px 8px; border-top: 1px solid #2b2b2b; font-size: 12px; font-variant-numeric: tabular-nums; min-height: 24px; }
+.sh-note { color: #f48771; }
+.sh-side { border-left: 1px solid #2b2b2b; overflow: auto; min-height: 0; padding: 6px 8px 20px; display: flex; flex-direction: column; gap: 6px; }
+.sh-out { display: flex; flex-direction: column; gap: 6px; }
+.sh-empty { padding: 12px 2px; font-size: 12.5px; line-height: 1.5; }
+.sh-label { font-size: 11px; letter-spacing: .06em; color: #bbb; margin-top: 4px; }
+.sh-ins { border: 1px solid #333; border-left: 3px solid #888; border-radius: 3px; background: #222; padding: 3px 6px 5px; }
+.sh-ins.new { background: #23282d; }
+.sh-ins-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-bright); }
+.sh-new { font-size: 10px; padding: 0 5px; border-radius: 7px; background: #24384f; color: #cfe6ff; }
+.sh-params { display: grid; grid-template-columns: minmax(0, 1fr) 68px; gap: 2px 6px; align-items: center; font-size: 11.5px; color: #b9b9b9; }
+.sh-params .num { width: 68px; font-size: 11.5px; }
+.sh-adds { display: flex; flex-wrap: wrap; gap: 4px; }
+.sh-more { font-size: 12px; padding: 1px 4px; width: auto; }
+.sh-lines { margin: 0; padding: 4px 8px; background: #1b1b1c; border-radius: 3px; font: 11.5px/1.45 var(--mono, Consolas, monospace); color: #c8c8c8; white-space: pre-wrap; word-break: break-all; max-height: 190px; overflow: auto; }
+.sh-actions { display: flex; gap: 6px; }
+.sh-plan { display: flex; flex-wrap: wrap; gap: 4px; }
+.sh-plan .input { font-size: 12px; padding: 2px 6px; min-width: 0; flex: 1 1 110px; }

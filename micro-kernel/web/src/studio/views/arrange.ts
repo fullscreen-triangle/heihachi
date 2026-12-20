@@ -29,6 +29,7 @@ import { freeId, insideWord, posWord, slugName, snapBeat } from '../editwords';
 import type { Clip, Section, Track } from '../api';
 import type { Looper } from '../loop';
 import type { Player } from '../player';
+import type { AnchorRect } from '../ribbons';
 import type { Store } from '../store';
 import { button, type Tab } from '../workbench';
 
@@ -251,6 +252,33 @@ export class ArrangeTab implements Tab {
     void this.loadRef();
   }
 
+  /**
+   * Where a section, or the bars a slot is about, lie on the ruler: for the
+   * ribbons, which cannot find them as elements (the lanes are one canvas).
+   */
+  anchors(ent: string): AnchorRect[] {
+    const s = this.store.session;
+    if (!s || !this.pxPerSec || !this.canvas.isConnected) return [];
+    let span: [number, number] | null = null;
+    const bs = this.store.barSeconds;
+    if (ent.startsWith('section:')) {
+      const sec = (s.sections ?? []).find((x) => `section:${x.id}` === ent);
+      if (sec) span = [sec.start_bar * bs, sec.end_bar * bs];
+    } else if (ent.startsWith('slot:')) {
+      const w = this.store.profile?.slots.find((x) => `slot:${x.name}` === ent)?.where;
+      if (w) span = [w.from, w.to];
+    }
+    if (!span) return [];
+    const c = this.canvas.getBoundingClientRect();
+    if (!c.width) return [];
+    const x0 = c.left + (span[0] - this.left) * this.pxPerSec;
+    const x1 = c.left + (span[1] - this.left) * this.pxPerSec;
+    const clipped = x1 < c.left || x0 > c.right;
+    const left = Math.min(Math.max(x0, c.left), c.right - 4);
+    const right = Math.max(Math.min(x1, c.right), left + 4);
+    return [{ left, right, top: c.top + RULER, bottom: c.top + TOP, col: 2, clipped }];
+  }
+
   // ── geometry ────────────────────────────────────────────────────────
 
   private get barFrames(): number {
@@ -334,6 +362,8 @@ export class ArrangeTab implements Tab {
     if (hit) {
       this.store.setPointer({ entities: [hit.id], start: hit.start, end: hit.end, tracks: hit.track ? [hit.track.id] : [], label: hit.label });
       this.sel = hit.track && hit.clip ? { track: hit.track.id, frame: hit.clip.start } : null;
+      // the thing pointed at is the thing selected: ribbons run from it, and the Shape tab draws it
+      this.store.select(hit.track ? `track:${hit.track.id}` : hit.id, 2);
       this.player.seek(hit.start);
     } else {
       this.store.setPointer(null);
@@ -685,7 +715,7 @@ export class ArrangeTab implements Tab {
       const first = t.bus !== bus;
       bus = t.bus;
       this.heads.append(
-        el('div', { class: `arr-head${first ? ' bus-first' : ''}`, style: `height:${ROW}px;border-left-color:${t.colour}`, title: t.file }, [
+        el('div', { class: `arr-head${first ? ' bus-first' : ''}`, style: `height:${ROW}px;border-left-color:${t.colour}`, title: t.file, 'data-ent': `track:${t.id}` }, [
           el('div', { class: 'arr-name' }, [t.name]),
           el('div', { class: 'arr-meta' }, [
             el('span', { class: 'muted' }, [`${t.bus} · ${t.clips?.length ?? 1} clip${t.clips?.length === 1 ? '' : 's'} · ${t.gain_db >= 0 ? '+' : ''}${t.gain_db.toFixed(1)} dB`]),
@@ -712,7 +742,7 @@ export class ArrangeTab implements Tab {
             `${rev} · ${changes.length} change${changes.length === 1 ? '' : 's'} not heard: F5 or loop (L)`,
           ])
         : el('div', { class: 'muted small' }, [u === 'untracked' ? `${rev} · made before renders kept their mix` : rev]);
-    return el('div', { class: `arr-head lane master${changes.length ? ' stale' : ''}`, style: `height:${LANE}px` }, [
+    return el('div', { class: `arr-head lane master${changes.length ? ' stale' : ''}`, style: `height:${LANE}px`, 'data-ent': 'master' }, [
       el('div', { class: 'arr-name' }, ['Master (render)']),
       note,
     ]);

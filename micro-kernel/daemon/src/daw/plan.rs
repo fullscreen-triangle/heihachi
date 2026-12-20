@@ -580,17 +580,29 @@ pub fn realise(session: &Session, pass: &Pass, dir: &std::path::Path, scratch: &
     if pass.edits.is_empty() {
         return Ok(apply(session, pass));
     }
+    let (s, _) = realise_edits(session, &pass.edits, dir, scratch).map_err(|e| format!("pass {:?}: {e}", pass.name))?;
+    Ok(apply(&s, pass))
+}
+
+/// Edit-script lines run on a copy of the session, for something that is
+/// heard or measured and then thrown away (a plan's pass, a shape). The
+/// samples they cut are written under `scratch`, never into the project's
+/// `samples/`, and the tracks that play them are pointed there. Returns the
+/// session and what each line did, in words.
+pub fn realise_edits(session: &Session, lines: &[String], dir: &std::path::Path, scratch: &std::path::Path) -> Result<(Session, Vec<String>), String> {
     use super::edit;
-    let (out, res) = edit::dry_run(&pass.edits.join("\n"), session, dir);
+    let (out, res) = edit::dry_run(&lines.join("\n"), session, dir);
     let Some((outcome, samples)) = out else {
         let d = res.diagnostics.iter().find(|d| d.severity == Severity::Error);
         return Err(match d {
-            Some(d) => format!("pass {:?}: `{}`: {} ({})", pass.name, pass.edits.get(d.line.saturating_sub(1)).map_or("", |l| l.as_str()), d.message, d.remedy),
-            None => format!("pass {:?}: its edit lines were refused", pass.name),
+            Some(d) => format!("`{}`: {} ({})", lines.get(d.line.saturating_sub(1)).map_or("", |l| l.as_str()), d.message, d.remedy),
+            None => "its edit lines were refused".to_string(),
         });
     };
     let mut s = outcome.session;
-    std::fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
+    if !samples.is_empty() {
+        std::fs::create_dir_all(scratch).map_err(|e| e.to_string())?;
+    }
     for (name, audio) in &samples {
         let to = scratch.join(format!("{name}.wav"));
         edit::write_wav(&to, audio, session.sample_rate)?;
@@ -599,7 +611,7 @@ pub fn realise(session: &Session, pass: &Pass, dir: &std::path::Path, scratch: &
             t.file = to.display().to_string();
         }
     }
-    Ok(apply(&s, pass))
+    Ok((s, outcome.done))
 }
 
 /// The session a pass plays: the plan's changes applied on top.

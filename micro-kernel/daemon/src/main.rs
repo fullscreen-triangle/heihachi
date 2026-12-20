@@ -148,6 +148,32 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The shape of a track, a bus or the master over a stretch: peak, RMS,
+    /// crest, decay and level by octave, as it is and under edit lines that
+    /// are run on a copy. Reads only.
+    Shape {
+        project: PathBuf,
+        /// `track:<id>`, `bus:<id>` or `master`.
+        target: String,
+        /// An insert to add to its chain, as an edit script writes one
+        /// (`"clip ceiling_db -6"`); may be given more than once.
+        #[arg(long = "insert")]
+        inserts: Vec<String>,
+        /// The stretch in seconds of the song; left out, the first four bars it sounds in.
+        #[arg(long)]
+        from: Option<f64>,
+        #[arg(long)]
+        to: Option<f64>,
+        /// Print the whole shape as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// What a thing in a project is linked to (`track:<id>`, `bus:<id>`,
+    /// `master`, `file:<path>`, `slot:<name>`); with no thing, every link.
+    Links {
+        project: PathBuf,
+        of: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -198,6 +224,8 @@ async fn main() -> anyhow::Result<()> {
         Command::Analyse { files, json } => analyse(&files, json),
         Command::Plan { project, file, out, check } => plan(project, file, out, check),
         Command::Profile { project, json } => profile(project, json),
+        Command::Shape { project, target, inserts, from, to, json } => shape(project, target, inserts, from, to, json),
+        Command::Links { project, of } => links(project, of),
         Command::Hits { file, from, to } => {
             use heihachi_daemon::daw::examples;
             let (audio, rate, _) = examples::decode(&file).map_err(anyhow::Error::msg)?;
@@ -284,6 +312,81 @@ fn profile(dir: PathBuf, json: bool) -> anyhow::Result<()> {
                 _ => String::new(),
             };
             println!("      {:<8} {}{extra}", x.state, x.name);
+        }
+    }
+    Ok(())
+}
+
+fn shape(dir: PathBuf, target: String, inserts: Vec<String>, from: Option<f64>, to: Option<f64>, json: bool) -> anyhow::Result<()> {
+    use heihachi_daemon::daw::render::Tap;
+    use heihachi_daemon::daw::{edit, shape, Project};
+    let p = Project::open(&dir).map_err(anyhow::Error::msg)?;
+    // each --insert is checked as the edit line it will be, then given as the chain wanted
+    let tap = Tap::parse(&target).map_err(anyhow::Error::msg)?;
+    let head = shape::head(&tap);
+    let lines: Vec<String> = inserts.iter().map(|i| format!("{head}: insert {i}")).collect();
+    let chain = if lines.is_empty() {
+        None
+    } else {
+        let (out, res) = edit::dry_run(&lines.join("\n"), &p.session, &dir);
+        let Some((outcome, _)) = out else {
+            let why = res.diagnostics.first().map(|d| format!("{} ({})", d.message, d.remedy)).unwrap_or_default();
+            anyhow::bail!("the inserts were refused: {why}");
+        };
+        let strip = match &tap {
+            Tap::Master => Some(&outcome.session.master),
+            Tap::Bus(id) => outcome.session.buses.iter().find(|b| b.id == *id).map(|b| &b.strip),
+            Tap::Track(id) => outcome.session.tracks.iter().find(|t| t.id == *id).map(|t| &t.strip),
+        };
+        let strip = strip.ok_or_else(|| anyhow::anyhow!("{target}: not in this project"))?;
+        let kept = strip.inserts.len() - inserts.len();
+        Some(
+            strip
+                .inserts
+                .iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    let mut v = serde_json::to_value(x).unwrap_or_default();
+                    if i < kept {
+                        v["was"] = serde_json::json!(i);
+                    }
+                    v
+                })
+                .collect(),
+        )
+    };
+    let r = shape::shape(&p.session, &dir, &shape::Request { target, chain, from, to, ..Default::default() }).map_err(anyhow::Error::msg)?;
+    if json {
+        println!("{}", serde_json::to_string(&r)?);
+        return Ok(());
+    }
+    for l in shape::describe(&r) {
+        println!("  {l}");
+    }
+    for l in &r.lines {
+        println!("  > {l}");
+    }
+    Ok(())
+}
+
+fn links(dir: PathBuf, of: Option<String>) -> anyhow::Result<()> {
+    use heihachi_daemon::daw::{links, Project};
+    let p = Project::open(&dir).map_err(anyhow::Error::msg)?;
+    let g = links::build(&p.session, &dir, &p.renders());
+    match of {
+        Some(ent) => {
+            let found = g.of(&ent);
+            if found.is_empty() {
+                println!("  {ent}: no links");
+            }
+            for (other, why) in found {
+                println!("  {ent}  --{why}--  {other}");
+            }
+        }
+        None => {
+            for l in &g.links {
+                println!("  {}  --{}--  {}", l.a, l.why, l.b);
+            }
         }
     }
     Ok(())

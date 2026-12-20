@@ -3,6 +3,7 @@
 import { el } from '../dom';
 import type { Diagnostic } from '../api';
 import { languageOf, monaco } from '../monaco';
+import type { AnchorRect } from '../ribbons';
 import type { Store } from '../store';
 import { button, type Tab, type Workbench } from '../workbench';
 
@@ -93,7 +94,81 @@ export class FileTab implements Tab {
       this.setDirty(this.model.getValue() !== this.saved);
       this.schedule();
     });
+    // a click on a line that names something selects it (ribbons.ts)
+    this.editor.onMouseUp((e) => {
+      const line = e.target.position?.lineNumber;
+      const ent = line ? this.entAt(line) : null;
+      if (ent) this.store.select(ent, 1);
+    });
     this.schedule(0);
+  }
+
+  /** The thing a line names: the strip a statement changes, a slot, a plan. */
+  private entAt(line: number): string | null {
+    const text = this.model.getLineContent(line).replace(/--.*$/, '');
+    let m: RegExpMatchArray | null;
+    if (this.language === 'profile') {
+      if ((m = text.match(/^\s*slot\s+(.+?)\s*$/))) return `slot:${m[1]}`;
+      if ((m = text.match(/^\s*plan\s+(.+?)\s*$/))) {
+        for (let k = line - 1; k >= 1; k--) {
+          const s = this.model.getLineContent(k).replace(/--.*$/, '').match(/^\s*slot\s+(.+?)\s*$/);
+          if (s) return `plan:${s[1]}/${m[1]}`;
+        }
+        return null;
+      }
+    }
+    if (this.language === 'edit' || this.language === 'profile') {
+      if ((m = text.match(/^\s*(?:track|clip|clips)\s+([A-Za-z0-9_-]+)/))) return `track:${m[1]}`;
+      if ((m = text.match(/^\s*bus\s+([A-Za-z0-9_-]+)\s*:/))) return `bus:${m[1]}`;
+      if (/^\s*master\s*:/.test(text)) return 'master';
+    }
+    if (this.language === 'plan' && (m = text.match(/^\s*(?:bus\s+)?([A-Za-z0-9_-]+)\s*(?:,|:)/))) {
+      const s = this.store.session;
+      if (m[1] === 'master') return 'master';
+      if (s?.tracks.some((t) => t.id === m![1])) return `track:${m[1]}`;
+      if (s?.buses.some((b) => b.id === m![1])) return `bus:${m[1]}`;
+    }
+    return null;
+  }
+
+  /** The lines that name a thing, where they show now: the ribbons' ends in the text. */
+  anchors(ent: string): AnchorRect[] {
+    if (!this.el.isConnected) return [];
+    const i = ent.indexOf(':');
+    const [kind, id] = i < 0 ? [ent, ''] : [ent.slice(0, i), ent.slice(i + 1)];
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let re: RegExp;
+    if (kind === 'file' && id === this.path) return [];
+    if (kind === 'master') re = /(^|[^A-Za-z0-9_-])master([^A-Za-z0-9_-]|$)/;
+    else if (kind === 'track' || kind === 'bus') re = new RegExp(`(^|[^A-Za-z0-9_-])${esc(id)}([^A-Za-z0-9_-]|$)`);
+    else if (kind === 'slot') re = new RegExp(`^\\s*slot\\s+${esc(id)}\\s*(--.*)?$`);
+    else if (kind === 'plan') re = new RegExp(`^\\s*plan\\s+${esc(id.slice(id.indexOf('/') + 1))}\\s*(--.*)?$`);
+    else if (kind === 'file') re = new RegExp(esc(id.startsWith('samples/') ? id.slice(8).replace(/\.wav$/, '') : id), 'i');
+    else if (kind === 'path') re = new RegExp(esc(id), 'i');
+    else return [];
+    const host = this.editor.getDomNode()?.getBoundingClientRect();
+    if (!host || !host.width) return [];
+    const info = this.editor.getLayoutInfo();
+    const lh = this.editor.getOption(monaco.editor.EditorOption.lineHeight);
+    const scroll = this.editor.getScrollTop();
+    const left = host.left + info.contentLeft;
+    const right = host.left + (info.minimap.minimapWidth ? info.minimap.minimapLeft : info.width - info.verticalScrollbarWidth);
+    const out: AnchorRect[] = [];
+    let above = false;
+    let below = false;
+    const n = Math.min(this.model.getLineCount(), 4000);
+    for (let line = 1; line <= n && out.length < 12; line++) {
+      const text = this.model.getLineContent(line);
+      if (!re.test(kind === 'path' || kind === 'file' ? text.replace(/\\/g, '/') : text.replace(/--.*$/, ''))) continue;
+      const top = host.top + this.editor.getTopForLineNumber(line) - scroll;
+      if (top + lh <= host.top) above = true;
+      else if (top >= host.bottom) below = true;
+      else out.push({ left, right, top: Math.max(top, host.top), bottom: Math.min(top + lh, host.bottom), col: 1 });
+    }
+    // named only out of sight: a stub at the edge it is past
+    if (!out.length && above) out.push({ left, right, top: host.top, bottom: host.top + 4, col: 1, clipped: true });
+    if (!out.length && below) out.push({ left, right, top: host.bottom - 4, bottom: host.bottom, col: 1, clipped: true });
+    return out;
   }
 
   get source(): string {

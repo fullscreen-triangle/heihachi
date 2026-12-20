@@ -5,7 +5,7 @@
  * unless they have allowed changes.
  */
 
-import type { Measurement, RenderReport, TreeNode } from './api';
+import type { Insert, Measurement, RenderReport, ShapeData, TreeNode } from './api';
 import type { Player } from './player';
 import type { Store } from './store';
 
@@ -329,6 +329,34 @@ export async function runTool(host: ToolHost, name: string, args: Record<string,
       const s = r.profile.slots.find((x) => x.name === slot);
       const x = s?.plans.find((q) => q.name === r.plan);
       return { written: true, slot, slot_state: s?.state, plan: r.plan, plan_state: x?.state, problem: x?.problem, can_be_heard: !!s?.audition };
+    }
+    case 'get_shape': {
+      const bars = Array.isArray(args.bars) && args.bars.length === 2 ? (args.bars as number[]) : null;
+      const bs = store.barSeconds;
+      const r = await api.shape({
+        target: String(args.target),
+        ...(Array.isArray(args.add) && args.add.length ? { add: args.add as Insert[] } : {}),
+        ...(bars ? { from: (bars[0] - 1) * bs, to: bars[1] * bs } : {}),
+      });
+      const side = (s: ShapeData) => ({
+        peak_dbfs: s.peak_db,
+        rms_dbfs: s.rms_db,
+        crest_db: s.crest_db,
+        within_20_db_of_peak_ms: Math.round(s.decay_s * 1000),
+        // each octave's highest band
+        octaves_dbfs: Object.fromEntries(
+          Array.from({ length: Math.ceil(s.bands.length / 6) }, (_, o) => [`${Math.round(s.bands[o * 6])} Hz`, Math.max(...s.spectrum.slice(o * 6, o * 6 + 6))]),
+        ),
+      });
+      return {
+        target: r.target,
+        bars: r.bars,
+        seconds: r.before.shape.seconds,
+        chain_now: r.before.chain.map((i) => i.type),
+        as_it_is: side(r.before.shape),
+        ...(r.after ? { through_the_inserts: side(r.after.shape), lines: r.lines } : {}),
+        note: 'measured on a copy: nothing in the session changed',
+      };
     }
     case 'hear_slot': {
       const p = await api.profile();

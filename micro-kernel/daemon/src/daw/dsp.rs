@@ -73,6 +73,14 @@ impl Biquad {
         Self::norm((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, 1.0 + a, -2.0 * c, 1.0 - a)
     }
 
+    /// Band-pass with unity gain at its centre, so a tone at `f` passes at
+    /// its own level (the shape's bands are read through two of these).
+    pub fn bandpass(f: f64, q: f64, fs: f64) -> Self {
+        let (c, s) = Self::w(f, fs);
+        let a = s / (2.0 * q.max(0.05));
+        Self::norm(a, 0.0, -a, 1.0 + a, -2.0 * c, 1.0 - a)
+    }
+
     pub fn peak(f: f64, q: f64, db: f64, fs: f64) -> Self {
         let (c, s) = Self::w(f, fs);
         let a = 10f64.powf(db / 40.0);

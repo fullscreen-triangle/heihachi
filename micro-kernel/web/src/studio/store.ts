@@ -5,7 +5,7 @@
  */
 
 import { mixChanges } from './mixdiff';
-import type { Api, Arrangement, Example, Diagnostic, Info, Margin, Measurement, Pointer, Reference, RenderReport, Session, TagEntity, TagGraph, TrackProfile, TreeNode } from './api';
+import type { Api, Arrangement, Example, Diagnostic, Info, Link, Margin, Measurement, Pointer, Reference, RenderReport, Session, TagEntity, TagGraph, TrackProfile, TreeNode } from './api';
 
 export type Topic =
   | 'info'
@@ -25,7 +25,12 @@ export type Topic =
   | 'examples'
   | 'set'
   | 'live'
-  | 'profile';
+  | 'profile'
+  | 'selection'
+  | 'links';
+
+/** The column of the workbench a thing was selected in: files, chat and text, or the DAW. */
+export type Column = 0 | 1 | 2;
 
 export interface LogLine {
   at: Date;
@@ -57,6 +62,16 @@ export class Store {
   exampleSel: { slug: string; region?: string } | null = null;
   /** What the user is pointing at in the arrangement. */
   pointer: (Pointer & { label: string }) | null = null;
+  /**
+   * The one thing selected, whichever column it was picked in: `track:<id>`,
+   * `bus:<id>`, `master`, `file:<path>`, `path:<a file outside the project>`,
+   * `slot:<name>`, `plan:<slot>/<plan>`, `section:<id>`. The ribbons join it
+   * to what it is linked to in the other columns, and the Shape tab draws it.
+   */
+  selection: { ent: string; col: Column } | null = null;
+  /** Every link of the project (daw/links.rs), read again when it changes. */
+  links: Link[] = [];
+  private linksTimer: number | undefined;
   /** Playback position in seconds, published by the transport. */
   playhead = 0;
   playing = false;
@@ -121,6 +136,38 @@ export class Store {
     this.emit('profile');
   }
 
+  /** Select a thing (null clears). Selecting it again where it is leaves it. */
+  select(ent: string | null, col: Column = 2): void {
+    const now = this.selection;
+    if ((ent === null && now === null) || (now && ent === now.ent && col === now.col)) return;
+    this.selection = ent === null ? null : { ent, col };
+    this.emit('selection');
+  }
+
+  /** Read the links again, shortly (several events arrive for one change). */
+  loadLinks(): void {
+    window.clearTimeout(this.linksTimer);
+    this.linksTimer = window.setTimeout(() => {
+      void this.api
+        .links()
+        .then((g) => {
+          this.links = g.links;
+          this.emit('links');
+        })
+        .catch(() => undefined);
+    }, 150);
+  }
+
+  /** What a thing is linked to, and why. */
+  linked(ent: string): { ent: string; why: string }[] {
+    const out: { ent: string; why: string }[] = [];
+    for (const l of this.links) {
+      if (l.a === ent) out.push({ ent: l.b, why: l.why });
+      else if (l.b === ent) out.push({ ent: l.a, why: l.why });
+    }
+    return out;
+  }
+
   async loadTree(): Promise<void> {
     this.tree = await this.api.tree().catch(() => []);
     this.emit('tree');
@@ -157,6 +204,7 @@ export class Store {
     void this.loadTags();
     void this.loadExamples();
     void this.loadProfile();
+    this.loadLinks();
   }
 
   setPointer(p: (Pointer & { label: string }) | null): void {

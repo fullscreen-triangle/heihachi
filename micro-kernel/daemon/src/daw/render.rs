@@ -696,6 +696,138 @@ pub fn render_range(session: &Session, from: u64, to: u64, preroll: u64) -> Resu
     Ok((out, notes))
 }
 
+/// Where a range is listened to: the master, a bus after its inserts and
+/// fader, or a track after its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tap {
+    Master,
+    Bus(String),
+    Track(String),
+}
+
+impl Tap {
+    /// `master`, `bus:<id>` or `track:<id>`.
+    pub fn parse(target: &str) -> Result<Self, String> {
+        if target == "master" {
+            Ok(Tap::Master)
+        } else if let Some(id) = target.strip_prefix("bus:") {
+            Ok(Tap::Bus(id.to_string()))
+        } else if let Some(id) = target.strip_prefix("track:") {
+            Ok(Tap::Track(id.to_string()))
+        } else {
+            Err(format!("{target}: a target is track:<id>, bus:<id> or master"))
+        }
+    }
+}
+
+/// Render what one strip puts out from `from` to `to`, as interleaved
+/// stereo. The master is the mix as it is heard now (mutes and solos as the
+/// session has them). A bus is what feeds it, through its inserts and fader;
+/// a track is its clips through its own. For a bus or a track the mutes and
+/// solos of other strips are left out: the strip itself is what is asked for,
+/// and a muted track still has a shape.
+pub fn render_tap(session: &Session, tap: &Tap, from: u64, to: u64, preroll: u64) -> Result<Vec<f32>, String> {
+    let rate = session.sample_rate;
+    let mut s = session.clone();
+    let mut notes = Vec::new();
+    match tap {
+        Tap::Master => render_range(session, from, to, preroll).map(|x| x.0),
+        Tap::Track(id) => {
+            let t = s.tracks.iter().find(|t| t.id == *id).cloned().ok_or(format!("no track {id}"))?;
+            s.tracks = vec![t];
+            s.tracks[0].strip.mute = false;
+            s.tracks[0].strip.solo = false;
+            for b in &mut s.buses {
+                b.strip.solo = false;
+            }
+            let mut jobs = track_jobs(&s, &mut notes);
+            let job = &mut jobs[0];
+            if job.reader.is_none() {
+                return Err(notes.first().cloned().unwrap_or_else(|| format!("track {id}: its file could not be read")));
+            }
+            let mut out = Vec::with_capacity((to.saturating_sub(from) * 2) as usize);
+            let mut pos = from.saturating_sub(preroll);
+            while pos < to {
+                let n = ((to - pos) as usize).min(BLOCK);
+                let on = job.block(pos, n);
+                for i in 0..n {
+                    if pos + i as u64 >= from {
+                        out.push(if on { job.l[i] } else { 0.0 });
+                        out.push(if on { job.r[i] } else { 0.0 });
+                    }
+                }
+                pos += n as u64;
+            }
+            Ok(out)
+        }
+        Tap::Bus(id) => {
+            let b = s.buses.iter().position(|x| x.id == *id).ok_or(format!("no bus {id}"))?;
+            for t in &mut s.tracks {
+                t.strip.solo = false;
+            }
+            for x in &mut s.buses {
+                x.strip.solo = false;
+            }
+            let mut chain = Chain::new(&s.buses[b].strip, rate, s.tempo, true);
+            let keyed = chain.keyed();
+            if !keyed {
+                // nothing else is listened to: the other buses' tracks need not be read
+                for t in &mut s.tracks {
+                    if t.bus != *id {
+                        t.strip.mute = true;
+                    }
+                }
+            }
+            let mut jobs = track_jobs(&s, &mut notes);
+            let nb = s.buses.len();
+            let mut bus_l = vec![vec![0f32; BLOCK]; nb + 1];
+            let mut bus_r = vec![vec![0f32; BLOCK]; nb + 1];
+            let mut out = Vec::with_capacity((to.saturating_sub(from) * 2) as usize);
+            let mut pos = from.saturating_sub(preroll);
+            while pos < to {
+                let n = ((to - pos) as usize).min(BLOCK);
+                for v in bus_l.iter_mut().chain(bus_r.iter_mut()) {
+                    v[..n].fill(0.0);
+                }
+                let mut on = vec![false; jobs.len()];
+                for (k, job) in jobs.iter_mut().enumerate() {
+                    if job.block(pos, n) {
+                        on[k] = true;
+                        let x = job.bus.min(nb);
+                        for i in 0..n {
+                            bus_l[x][i] += job.l[i];
+                            bus_r[x][i] += job.r[i];
+                        }
+                    }
+                }
+                let (mut l, mut r) = (bus_l[b][..n].to_vec(), bus_r[b][..n].to_vec());
+                if keyed {
+                    let mut keys = Keys::default();
+                    for (k, job) in jobs.iter().enumerate() {
+                        if on[k] {
+                            keys.signals.insert(s.tracks[job.index].id.as_str(), (&job.l[..n], &job.r[..n]));
+                        }
+                    }
+                    for (x, bus) in s.buses.iter().enumerate() {
+                        keys.signals.insert(bus.id.as_str(), (&bus_l[x][..n], &bus_r[x][..n]));
+                    }
+                    chain.run_keyed(&mut l, &mut r, pos, Some(&keys));
+                } else {
+                    chain.run(&mut l, &mut r, pos);
+                }
+                for i in 0..n {
+                    if pos + i as u64 >= from {
+                        out.push(l[i]);
+                        out.push(r[i]);
+                    }
+                }
+                pos += n as u64;
+            }
+            Ok(out)
+        }
+    }
+}
+
 /// Write interleaved stereo as a 32-bit float WAV.
 pub fn write_wav(path: &Path, rate: u32, samples: &[f32]) -> Result<(), String> {
     let mut w = writer(path, rate)?;
@@ -1175,6 +1307,31 @@ mod tests {
         let mut r = hound::WavReader::open(dir.join("r0001/bus-key.wav")).unwrap();
         let k: Vec<f32> = r.samples::<f32>().map(|s| s.unwrap()).collect();
         assert!(k[120_000..180_000].iter().fold(0f32, |m, v| m.max(v.abs())) > 0.24);
+    }
+
+    #[test]
+    fn a_tap_hears_one_strip_whatever_else_is_muted_or_soloed() {
+        let dir = std::env::temp_dir().join("hk_render_tap_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = session(&dir);
+        // b is soloed and a is muted: a's own shape is still its tone, 6 dB down at its fader
+        s.tracks[1].strip.solo = true;
+        s.tracks[0].strip.mute = true;
+        s.tracks[0].strip.gain_db = -6.0;
+        let peak = |x: &[f32]| x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let a = render_tap(&s, &Tap::Track("a".into()), 0, 48_000, 0).unwrap();
+        assert_eq!(a.len(), 96_000);
+        assert!((peak(&a) - 0.25 * 0.5012).abs() < 0.002, "track a {}", peak(&a));
+        // the bus hears what feeds it: a is muted, so only b from 1 s
+        let bus = render_tap(&s, &Tap::Bus("synth".into()), 0, 96_000, 0).unwrap();
+        assert!(peak(&bus[..96_000]) < 1e-6 && peak(&bus[96_000..]) > 0.2);
+        // the master is the mix as heard
+        let m = render_tap(&s, &Tap::Master, 48_000, 96_000, 0).unwrap();
+        assert!(peak(&m) > 0.2);
+        assert!(render_tap(&s, &Tap::Track("nope".into()), 0, 10, 0).is_err());
+        assert_eq!(Tap::parse("bus:synth").unwrap(), Tap::Bus("synth".into()));
+        assert!(Tap::parse("synth").is_err());
     }
 
     #[test]

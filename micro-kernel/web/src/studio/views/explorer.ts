@@ -35,7 +35,7 @@ export function explorer(store: Store, hooks: ExplorerHooks): SideView {
   };
 
   const node = (n: TreeNode, depth: number): HTMLElement => {
-    const row = el('div', { class: 'tree-row', style: `padding-left:${8 + depth * 12}px`, title: n.path });
+    const row = el('div', { class: 'tree-row', style: `padding-left:${8 + depth * 12}px`, title: n.path, 'data-ent': `${n.dir ? 'dir' : 'file'}:${n.path}` });
     if (n.dir) {
       const expanded = open.has(n.path);
       row.append(icon(expanded ? 'chevronDown' : 'chevronRight', 14), icon('folder', 14), el('span', {}, [n.name]));
@@ -53,7 +53,7 @@ export function explorer(store: Store, hooks: ExplorerHooks): SideView {
     row.addEventListener('click', () => {
       const m = n.path.match(/^bounces\/([^/]+)\/(.+\.wav)$/);
       if (m) hooks.openBounce(m[1], m[2]);
-      else if (/\.(sgn|mma|plan|json|md|txt|toml)$/.test(n.name)) hooks.openFile(n.path);
+      else if (/\.(sgn|mma|plan|edit|sketch|profile|json|md|txt|toml)$/.test(n.name)) hooks.openFile(n.path);
     });
     return row;
   };
