@@ -1,13 +1,21 @@
 /**
- * Looping a part of the song with the mix as it is now.
+ * Hearing the mix as it is now, without a render of the whole song.
  *
- * The transport plays renders, so a mute or a solo is not heard until the
- * mix is rendered again. A loop closes that gap for a few bars: it renders
- * just its bars (the kernel's plan renderer, with a pre-roll so reverbs are
- * running), loops them sample-exactly on the audio clock, and renders them
- * again whenever the session changes. The new take is swapped in at the
- * same point of the loop with a short crossfade, so a mute lands within
- * seconds without the loop restarting.
+ * A render is the measured record of a revision, and the transport plays it
+ * while it is still the session. After a mute, a solo, a fader move or an
+ * edit it is not, and what plays must be the session. Two ways, one engine:
+ *
+ * - a **loop**: a few bars, rendered by the kernel's plan renderer (with a
+ *   pre-roll so reverbs are running), looped sample-exactly on the audio
+ *   clock, and rendered again whenever the session changes;
+ * - a **run**: the song from a moment on, rendered a few bars at a time just
+ *   ahead of the playhead, each stretch starting on the sample the one
+ *   before ends. When the session changes, the bars under the playhead are
+ *   rendered again and take over where the song is.
+ *
+ * Either way a new take is swapped in at the same point of the song with a
+ * short crossfade, so a mute lands within about a second and nothing
+ * restarts.
  */
 
 import type { Player } from './player';
@@ -20,8 +28,28 @@ export interface LoopRegion {
   label: string;
 }
 
+/** One stretch of a run, scheduled on the audio clock. */
+interface Piece {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+  /** Song seconds it covers. */
+  from: number;
+  to: number;
+  /** The session it heard: `gen` at the time it was asked for. */
+  gen: number;
+  started: boolean;
+}
+
+/** Bars of the first stretch after a start or a change (short, so it comes
+ * quickly), and of the ones that follow. */
+const FIRST_BARS = 4;
+const NEXT_BARS = 8;
+const FADE = 0.025;
+
 export class Looper {
   region: LoopRegion | null = null;
+  /** Playing on from a moment with the mix as it is (not a loop). */
+  running = false;
   updating = false;
   private ctx: AudioContext | null = null;
   private src: AudioBufferSourceNode | null = null;
@@ -32,16 +60,35 @@ export class Looper {
   private timer = 0;
   private pending = false;
   private listeners = new Set<() => void>();
+  // a run
+  private pieces: Piece[] = [];
+  /** Counts the session's changes: a piece of an older count is stale. */
+  private gen = 0;
+  /** Once something sounds: frame `song` of the song is heard at frame
+   * `clock` of the audio clock. Whole frames, so that every stretch starts
+   * on a sample: a start between two samples makes the browser interpolate,
+   * and what is heard is then no longer the render. */
+  private anchor: { clock: number; song: number } | null = null;
+  /** Where a run starts, until its first piece sounds. */
+  private want = 0;
+  private feeding = false;
+  private first = FIRST_BARS;
 
   constructor(private store: Store, private player: Player) {
-    // any change to the mix while looping: hear it on the next take
+    // any change to the mix: hear it on the next take
     store.on('session', () => {
-      if (!this.region) return;
-      clearTimeout(this.timer);
-      this.timer = window.setTimeout(() => void this.take(), 250);
+      if (this.region) {
+        clearTimeout(this.timer);
+        this.timer = window.setTimeout(() => void this.take(), 250);
+      } else if (this.running) {
+        this.gen += 1;
+        void this.feed();
+      }
     });
-    // the transport starting takes over from the loop
-    player.audio.addEventListener('play', () => this.stop());
+    // the transport starting takes over from the loop or the run
+    player.audio.addEventListener('play', () => {
+      if (!this.handing) this.stop();
+    });
   }
 
   onChange(fn: () => void): void {
@@ -52,8 +99,9 @@ export class Looper {
     this.listeners.forEach((f) => f());
   }
 
+  /** A loop or a run is what is heard. */
   get playing(): boolean {
-    return this.region !== null;
+    return this.region !== null || this.running;
   }
 
   /** Start (seconds of song time) and end of the loop. */
@@ -72,6 +120,47 @@ export class Looper {
     return [a, b];
   }
 
+  private async context(): Promise<AudioContext> {
+    // at the session's rate, so a take is played sample for sample and two
+    // stretches of a run meet exactly
+    const rate = this.store.session?.sample_rate;
+    if (this.ctx && rate && this.ctx.sampleRate !== rate && !this.src && !this.pieces.length) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+    if (!this.ctx) {
+      try {
+        this.ctx = new AudioContext(rate ? { sampleRate: rate } : undefined);
+      } catch {
+        this.ctx = new AudioContext();
+      }
+    }
+    await this.ctx.resume();
+    return this.ctx;
+  }
+
+  /** Render bars `from`..`to` (1-based, inclusive) with the session as it
+   * is. With the audio, the frame of the song it starts on. */
+  private async bars(name: string, from: number, to: number): Promise<{ buf: AudioBuffer; start: number }> {
+    const ctx = await this.context();
+    const src = `plan ${name}\nrange bars ${from}-${to}\npreroll 2s\npass ${name}\n  play loop\n`;
+    const report = await this.store.api.renderPlan(src);
+    const pass = report.passes[0];
+    if (!pass) throw new Error('nothing rendered');
+    // never from the browser's cache: every take is written to the same file, and the
+    // cache's check works on one-second timestamps, so a take written within a
+    // second of the last would come back as the last
+    const res = await fetch(this.store.api.media(pass.url), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`its audio: ${res.status}`);
+    const buf = await ctx.decodeAudioData(await res.arrayBuffer());
+    // the kernel cuts at whole frames of the session, rounding down
+    const rate = this.store.session?.sample_rate ?? ctx.sampleRate;
+    const start = ctx.sampleRate === rate ? Math.trunc(pass.start * rate) : Math.round(pass.start * ctx.sampleRate);
+    return { buf, start };
+  }
+
+  // ── a loop ──────────────────────────────────────────────────────────
+
   /** Loop these bars, or stop if they are already looping. */
   async toggle(region: LoopRegion): Promise<void> {
     if (this.region && this.region.from === region.from && this.region.to === region.to) return this.stop();
@@ -80,6 +169,7 @@ export class Looper {
 
   async start(region: LoopRegion): Promise<void> {
     this.player.pause();
+    this.endRun();
     const moving = this.src !== null;
     this.region = region;
     this.changed();
@@ -99,15 +189,7 @@ export class Looper {
     this.updating = true;
     this.changed();
     try {
-      this.ctx ??= new AudioContext();
-      await this.ctx.resume();
-      const src = `plan loop\nrange bars ${region.from}-${region.to}\npreroll 2s\npass loop\n  play loop\n`;
-      const report = await this.store.api.renderPlan(src);
-      const pass = report.passes[0];
-      if (!pass) throw new Error('nothing rendered');
-      const res = await fetch(this.store.api.media(pass.url));
-      if (!res.ok) throw new Error(`the loop's audio: ${res.status}`);
-      const buf = await this.ctx.decodeAudioData(await res.arrayBuffer());
+      const { buf } = await this.bars('loop', region.from, region.to);
       if (this.region !== region) return; // stopped or moved meanwhile
       this.swap(buf);
     } catch (e) {
@@ -125,13 +207,14 @@ export class Looper {
 
   private swap(buf: AudioBuffer) {
     const ctx = this.ctx!;
-    const at = ctx.currentTime + 0.03;
-    const fade = 0.025;
+    const rate = ctx.sampleRate;
+    // on whole frames, as a run is (see `anchor`)
+    const at = Math.round((ctx.currentTime + 0.03) * rate) / rate;
     const phase = this.src && this.dur ? (((at - this.t0) % this.dur) + this.dur) % this.dur : 0;
-    const offset = phase % buf.duration;
+    const offset = (Math.round(phase * rate) % buf.length) / rate;
     const g = ctx.createGain();
     g.gain.setValueAtTime(this.src ? 0 : 1, at);
-    if (this.src) g.gain.linearRampToValueAtTime(1, at + fade);
+    if (this.src) g.gain.linearRampToValueAtTime(1, at + FADE);
     const s = ctx.createBufferSource();
     s.buffer = buf;
     s.loop = true;
@@ -139,24 +222,15 @@ export class Looper {
     s.start(at, offset);
     if (this.src && this.gain) {
       this.gain.gain.setValueAtTime(1, at);
-      this.gain.gain.linearRampToValueAtTime(0, at + fade);
-      this.src.stop(at + fade + 0.01);
+      this.gain.gain.linearRampToValueAtTime(0, at + FADE);
+      this.src.stop(at + FADE + 0.01);
     }
     this.src = s;
     this.gain = g;
     this.t0 = at - offset;
     this.dur = buf.duration;
     this.store.playing = true;
-    cancelAnimationFrame(this.raf);
-    const tick = () => {
-      const span = this.span;
-      if (!this.ctx || !span || !this.dur) return;
-      const into = Math.max(0, this.ctx.currentTime - this.t0) % this.dur;
-      this.store.playhead = span[0] + into;
-      this.store.emit('playhead');
-      this.raf = requestAnimationFrame(tick);
-    };
-    this.raf = requestAnimationFrame(tick);
+    this.follow();
   }
 
   private stopSource() {
@@ -170,11 +244,257 @@ export class Looper {
     this.dur = 0;
   }
 
+  // ── a run ───────────────────────────────────────────────────────────
+
+  /** Where the song ends: the last clip's end and the tail after it. */
+  private songEnd(): number {
+    return this.store.songLength() + (this.store.session?.tail_seconds ?? 0);
+  }
+
+  /** The song position (seconds) at a moment of the audio clock. */
+  private positionAt(clock: number): number {
+    if (this.anchor && this.ctx) return (this.anchor.song + (clock * this.ctx.sampleRate - this.anchor.clock)) / this.ctx.sampleRate;
+    if (this.handing && this.ctx) return this.player.position() + (clock - this.ctx.currentTime);
+    return this.want;
+  }
+
+  /** The transport's render is still sounding and hands over to the run
+   * when its first piece is ready. */
+  private handing = false;
+
+  /** Play on from a song position with the session as it is now. Called
+   * while the transport plays a render, it takes over where the song is. */
+  async run(from: number): Promise<void> {
+    if (!this.store.session) return;
+    // the loop gives way
+    if (this.region) {
+      clearTimeout(this.timer);
+      this.pending = false;
+      this.stopSource();
+      this.region = null;
+    }
+    this.handing = !this.player.audio.paused && this.player.source === 'render';
+    if (!this.handing) this.player.pause();
+    this.dropPieces(FADE);
+    this.anchor = null;
+    this.want = from >= this.songEnd() - 0.05 ? 0 : Math.max(0, from);
+    this.first = FIRST_BARS;
+    this.gen += 1;
+    this.running = true;
+    this.store.playhead = this.handing ? this.player.position() : this.want;
+    this.changed();
+    await this.context();
+    this.follow();
+    await this.feed();
+  }
+
+  /** The one worker of a run: keeps the bars under and ahead of the
+   * playhead rendered with the session as it is. */
+  private async feed(): Promise<void> {
+    if (this.feeding) return; // the worker running sees `gen` move
+    this.feeding = true;
+    try {
+      while (this.running) {
+        const ctx = await this.context();
+        const bs = this.store.barSeconds;
+        const total = Math.max(1, Math.ceil(this.songEnd() / bs - 1e-6));
+        const gen = this.gen;
+        const last = this.pieces[this.pieces.length - 1];
+        const fresh = !last || last.gen !== gen;
+        let bar: number; // 0-based
+        let n: number;
+        if (fresh) {
+          // nothing sounding has heard the session as it is: the bars under the playhead, now
+          bar = Math.floor(this.positionAt(ctx.currentTime) / bs + 1e-6);
+          n = this.first;
+        } else {
+          if (last.to >= total * bs - 1e-3 || !last.started) {
+            // the end of the song is rendered, or the next stretch is waiting its turn
+            await new Promise((r) => setTimeout(r, 120));
+            continue;
+          }
+          bar = Math.round(last.to / bs);
+          n = NEXT_BARS;
+        }
+        n = Math.min(n, total - bar);
+        if (n <= 0) {
+          if (fresh) this.endOfSong();
+          else await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        if (fresh) {
+          this.updating = true;
+          this.changed();
+        }
+        let got: { buf: AudioBuffer; start: number };
+        try {
+          got = await this.bars('live', bar + 1, bar + n);
+        } catch (e) {
+          this.store.say(`playback: ${(e as Error).message}`, 'error');
+          this.stop();
+          break;
+        } finally {
+          if (this.updating) {
+            this.updating = false;
+            this.changed();
+          }
+          // a loop asked for while these bars were rendering
+          if (this.pending && this.region) {
+            this.pending = false;
+            void this.take();
+          }
+        }
+        if (!this.running) break;
+        if (this.gen !== gen) continue; // the session changed meanwhile: these bars again
+        if (!this.place(got.buf, got.start, gen, fresh) && fresh) {
+          // the render took longer than the bars last: a longer stretch next time
+          this.first = Math.min(32, this.first * 2);
+        }
+      }
+    } finally {
+      this.feeding = false;
+    }
+  }
+
+  /** Schedule a rendered stretch that starts on frame `start` of the song.
+   * A fresh one takes over at once, where the song is; the others start on
+   * the sample the one before ends. False when the song is already past it. */
+  private place(buf: AudioBuffer, start: number, gen: number, fresh: boolean): boolean {
+    const ctx = this.ctx!;
+    const rate = ctx.sampleRate;
+    const now = ctx.currentTime;
+    const g = ctx.createGain();
+    const s = ctx.createBufferSource();
+    s.buffer = buf;
+    s.connect(g).connect(ctx.destination);
+    const piece: Piece = { src: s, gain: g, from: start / rate, to: (start + buf.length) / rate, gen, started: false };
+    if (fresh) {
+      const at = Math.round((now + 0.03) * rate); // a frame of the audio clock
+      const pos = this.anchor ? this.anchor.song + (at - this.anchor.clock) : Math.round(this.positionAt(at / rate) * rate);
+      const offset = Math.max(0, pos - start);
+      if (offset >= buf.length - 0.05 * rate) return false;
+      const sounding = this.pieces.length > 0 || this.handing;
+      g.gain.setValueAtTime(sounding ? 0 : 1, at / rate);
+      if (sounding) g.gain.linearRampToValueAtTime(1, at / rate + FADE);
+      s.start(at / rate, offset / rate);
+      this.anchor ??= { clock: at, song: start + offset };
+      // what was sounding, and what was waiting, heard an older session
+      for (const p of this.pieces) {
+        p.gain.gain.cancelScheduledValues(at / rate);
+        p.gain.gain.setValueAtTime(p.started ? 1 : 0, at / rate);
+        p.gain.gain.linearRampToValueAtTime(0, at / rate + FADE);
+        try {
+          p.src.stop(at / rate + FADE + 0.01);
+        } catch {
+          /* already stopped */
+        }
+      }
+      this.pieces = [];
+      if (this.handing) this.handOver();
+      piece.started = true;
+      this.first = FIRST_BARS;
+    } else {
+      const at = this.anchor!.clock + (start - this.anchor!.song);
+      const soon = Math.round((now + 0.01) * rate);
+      if (at < soon) {
+        // late: the stretch before ran out; come in where the song is
+        const offset = soon - at;
+        if (offset >= buf.length - 0.05 * rate) return false;
+        s.start(soon / rate, offset / rate);
+      } else s.start(at / rate);
+    }
+    s.onended = () => {
+      this.pieces = this.pieces.filter((p) => p !== piece);
+    };
+    this.pieces.push(piece);
+    this.store.playing = true;
+    return true;
+  }
+
+  /** The render the transport was playing fades out under the run's first piece. */
+  private handOver() {
+    const a = this.player.audio;
+    const was = a.volume;
+    this.handing = false;
+    let k = 0;
+    const step = () => {
+      k += 1;
+      a.volume = Math.max(0, was * (1 - k / 4));
+      if (k < 4) return void setTimeout(step, 8);
+      a.pause();
+      a.volume = was;
+    };
+    step();
+  }
+
+  private dropPieces(fade: number) {
+    const ctx = this.ctx;
+    for (const p of this.pieces) {
+      try {
+        if (ctx && fade > 0) {
+          p.gain.gain.cancelScheduledValues(ctx.currentTime);
+          p.gain.gain.setValueAtTime(p.started ? 1 : 0, ctx.currentTime);
+          p.gain.gain.linearRampToValueAtTime(0, ctx.currentTime + fade);
+          p.src.stop(ctx.currentTime + fade + 0.01);
+        } else p.src.stop();
+      } catch {
+        /* never started */
+      }
+      p.src.onended = null;
+    }
+    this.pieces = [];
+  }
+
+  private endRun() {
+    if (!this.running && !this.pieces.length) return;
+    this.running = false;
+    this.handing = false;
+    this.dropPieces(FADE);
+    this.anchor = null;
+  }
+
+  private endOfSong() {
+    const end = this.songEnd();
+    this.stop();
+    this.store.playhead = end;
+    this.store.emit('playhead');
+  }
+
+  // ── both ────────────────────────────────────────────────────────────
+
+  /** Move the playhead with what sounds. */
+  private follow() {
+    cancelAnimationFrame(this.raf);
+    const tick = () => {
+      if (!this.ctx) return;
+      if (this.region) {
+        const span = this.span;
+        if (!span || !this.dur) return;
+        const into = Math.max(0, this.ctx.currentTime - this.t0) % this.dur;
+        this.store.playhead = span[0] + into;
+      } else if (this.running) {
+        const now = this.ctx.currentTime;
+        for (const p of this.pieces) {
+          if (!p.started && this.positionAt(now) >= p.from) p.started = true;
+        }
+        const pos = this.positionAt(now);
+        if (this.anchor && pos >= this.songEnd()) return this.endOfSong();
+        this.store.playhead = pos;
+        this.store.playing = true;
+      } else return;
+      this.store.emit('playhead');
+      this.raf = requestAnimationFrame(tick);
+    };
+    this.raf = requestAnimationFrame(tick);
+  }
+
   stop(): void {
-    if (!this.region && !this.src) return;
+    if (!this.region && !this.src && !this.running && !this.pieces.length) return;
     clearTimeout(this.timer);
     this.pending = false;
+    if (this.running && this.ctx) this.store.playhead = this.positionAt(this.ctx.currentTime);
     this.stopSource();
+    this.endRun();
     cancelAnimationFrame(this.raf);
     this.region = null;
     this.store.playing = false;

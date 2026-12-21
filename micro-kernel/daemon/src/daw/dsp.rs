@@ -563,10 +563,19 @@ pub struct Clip {
     knee: f64,
     h: Vec<f64>,
     /// Per channel: the last inputs (for the polyphase interpolator) and the
-    /// last clipped oversampled values (for the decimator), newest last.
-    hist: [VecDeque<f64>; 2],
-    over: [VecDeque<f64>; 2],
+    /// last clipped oversampled values (for the decimator). Each is a ring
+    /// written twice, one length apart, so the values in order are always
+    /// one unbroken slice: the sums below read straight through memory.
+    hist: [Vec<f64>; 2],
+    hist_at: [usize; 2],
+    over: [Vec<f64>; 2],
+    over_at: [usize; 2],
 }
+
+/// How many clipped values the decimator keeps: three more than the taps,
+/// since it reads the group's first value (4n), not its newest (4n + 3), so
+/// the delay is a whole 32 samples.
+const CLIP_OVER: usize = CLIP_TAPS + CLIP_UP - 1;
 
 impl Clip {
     pub fn new(p: &ClipParams) -> Self {
@@ -577,10 +586,10 @@ impl Clip {
             ceiling,
             knee: ceiling * db_to_gain(-p.knee_db.clamp(0.1, 24.0)),
             h: clip_filter(),
-            hist: [VecDeque::from(vec![0.0; taps_per_phase]), VecDeque::from(vec![0.0; taps_per_phase])],
-            // three more than the taps: the decimator reads the group's first value (4n), not
-            // its newest (4n + 3), so the delay is a whole 32 samples
-            over: [VecDeque::from(vec![0.0; CLIP_TAPS + CLIP_UP - 1]), VecDeque::from(vec![0.0; CLIP_TAPS + CLIP_UP - 1])],
+            hist: [vec![0.0; 2 * taps_per_phase], vec![0.0; 2 * taps_per_phase]],
+            hist_at: [0; 2],
+            over: [vec![0.0; 2 * CLIP_OVER], vec![0.0; 2 * CLIP_OVER]],
+            over_at: [0; 2],
         }
     }
 
@@ -595,22 +604,37 @@ impl Clip {
 
     fn sample(&mut self, ch: usize, x: f64) -> f64 {
         let tpp = CLIP_TAPS / CLIP_UP;
-        self.hist[ch].pop_front();
-        self.hist[ch].push_back(x);
-        for phase in 0..CLIP_UP {
-            // y[4n + phase] = 4 * sum_k h[4k + phase] * x[n - k]
-            let mut acc = 0.0;
-            for k in 0..tpp {
-                acc += self.h[CLIP_UP * k + phase] * self.hist[ch][tpp - 1 - k];
+        // the newest input goes in; `recent` is then the last `tpp` inputs, oldest first
+        let at = self.hist_at[ch];
+        self.hist[ch][at] = x;
+        self.hist[ch][at + tpp] = x;
+        let at = (at + 1) % tpp;
+        self.hist_at[ch] = at;
+        let mut up = [0.0f64; CLIP_UP];
+        {
+            let recent = &self.hist[ch][at..at + tpp];
+            for (phase, v) in up.iter_mut().enumerate() {
+                // y[4n + phase] = 4 * sum_k h[4k + phase] * x[n - k]
+                let mut acc = 0.0;
+                for k in 0..tpp {
+                    acc += self.h[CLIP_UP * k + phase] * recent[tpp - 1 - k];
+                }
+                *v = acc * CLIP_UP as f64;
             }
-            let v = self.shape(acc * CLIP_UP as f64);
-            self.over[ch].pop_front();
-            self.over[ch].push_back(v);
         }
+        let mut at = self.over_at[ch];
+        for v in up {
+            let v = self.shape(v);
+            self.over[ch][at] = v;
+            self.over[ch][at + CLIP_OVER] = v;
+            at = (at + 1) % CLIP_OVER;
+        }
+        self.over_at[ch] = at;
         // decimate: one output per four oversampled values
+        let kept = &self.over[ch][at..at + CLIP_OVER];
         let mut acc = 0.0;
         for (j, hj) in self.h.iter().enumerate() {
-            acc += hj * self.over[ch][CLIP_TAPS - 1 - j];
+            acc += hj * kept[CLIP_TAPS - 1 - j];
         }
         acc
     }

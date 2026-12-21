@@ -110,6 +110,9 @@ plays the sample. Its bus is `samples` (made when missing) unless another is giv
 ## In the studio
 
 - **Arrangement**:
+  - drag across the bar numbers to loop those bars, with the mix as it is (**L** stops it);
+  - **M** and **S** on a track write `mute` and `solo` lines, and are heard at once
+    while the song or a loop plays;
   - drag a clip to move it (snapped to the beat, Shift: free, Ctrl: copy);
   - drag its edges to trim it;
   - **S** splits the selected clip at the playhead, **Delete** deletes it;

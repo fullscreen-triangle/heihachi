@@ -94,6 +94,8 @@ export class ArrangeTab implements Tab {
   /** A span of the reference to cut a sample from, in seconds. */
   private refSpan: [number, number] | null = null;
   private refDrag: { x0: number; x1: number } | null = null;
+  /** A drag across the bar numbers: the bars to loop. */
+  private loopDrag: { x0: number; x1: number } | null = null;
   private sampleBtn = button('Make sample', () => void this.makeSample(), { cls: 'btn small primary', icon: 'cut', title: 'Cut the selected span of the reference into samples/ and place it on a new track' });
   private unsubs: (() => void)[] = [];
 
@@ -145,6 +147,10 @@ export class ArrangeTab implements Tab {
         this.refDrag = { x0: e.offsetX, x1: e.offsetX };
         return;
       }
+      if (e.offsetY < RULER && this.looper) {
+        this.loopDrag = { x0: e.offsetX, x1: e.offsetX };
+        return;
+      }
       if (e.offsetY < TRACKS) return;
       const hit = this.hitAt(e.offsetX, e.offsetY);
       if (hit?.kind === 'clip' && hit.track && hit.clip && !e.altKey) {
@@ -161,6 +167,11 @@ export class ArrangeTab implements Tab {
       }
       if (this.refDrag && (e.buttons & 1)) {
         this.refDrag.x1 = e.offsetX;
+        this.draw();
+        return;
+      }
+      if (this.loopDrag && (e.buttons & 1)) {
+        this.loopDrag.x1 = e.offsetX;
         this.draw();
         return;
       }
@@ -188,6 +199,18 @@ export class ArrangeTab implements Tab {
         if (Math.abs(r.x1 - r.x0) > 6) return this.pickRefSpan(r, e.shiftKey);
         this.refSpan = null;
         this.drawSampleBtn();
+        this.draw();
+        return this.click(e);
+      }
+      const ld = this.loopDrag;
+      this.loopDrag = null;
+      if (ld) {
+        const bars = Math.abs(ld.x1 - ld.x0) > 6 ? this.loopBars(ld) : null;
+        if (bars && this.looper) {
+          void this.looper.start({ from: bars[0], to: bars[1], label: bars[0] === bars[1] ? `bar ${bars[0]}` : `bars ${bars[0]}–${bars[1]}` });
+          this.draw();
+          return;
+        }
         this.draw();
         return this.click(e);
       }
@@ -373,6 +396,19 @@ export class ArrangeTab implements Tab {
     this.el.focus({ preventScroll: true });
   }
 
+  /** The whole bars a drag across the ruler covers (1-based, inclusive):
+   * every bar the drag touches, within the song. */
+  private loopBars(d: { x0: number; x1: number }): [number, number] | null {
+    const bs = this.store.barSeconds;
+    if (!this.looper || !(bs > 0)) return null;
+    const a = Math.max(0, this.left + Math.min(d.x0, d.x1) / this.pxPerSec);
+    const b = Math.max(a, this.left + Math.max(d.x0, d.x1) / this.pxPerSec);
+    const [from, to] = this.looper.barsOf(a, b);
+    const last = Math.max(1, Math.ceil(this.store.songLength() / bs - 1e-6));
+    if (from > last) return null;
+    return [from, Math.min(to, last)];
+  }
+
   private pointSpan(d: { x0: number; y0: number; x1: number; y1: number }) {
     const s = this.store.session!;
     const a = this.left + Math.min(d.x0, d.x1) / this.pxPerSec;
@@ -401,9 +437,11 @@ export class ArrangeTab implements Tab {
     const hit = this.hitAt(e.offsetX, e.offsetY);
     if (!hit) {
       this.tip.style.display = 'none';
-      this.canvas.style.cursor = e.offsetY >= TRACKS ? 'crosshair' : 'text';
+      this.canvas.style.cursor = e.offsetY >= TRACKS ? 'crosshair' : e.offsetY < RULER && this.looper ? 'ew-resize' : 'text';
+      this.canvas.title = e.offsetY < RULER && this.looper ? 'Drag across the bars to loop them · click to move the playhead' : '';
       return;
     }
+    this.canvas.title = '';
     this.canvas.style.cursor = hit.kind === 'clip' ? (this.edgeAt(e.offsetX, hit) ? 'ew-resize' : 'grab') : 'pointer';
     const tags = this.store.tagsOf(hit.id);
     const ent = this.store.entity(hit.id);
@@ -738,8 +776,8 @@ export class ArrangeTab implements Tab {
     const note = !rev
       ? el('div', { class: 'muted small' }, ['not rendered yet: F5'])
       : changes.length
-        ? el('div', { class: 'small warn', title: `${rev} does not have:\n· ${changes.slice(0, 30).join('\n· ')}${changes.length > 30 ? '\n…' : ''}` }, [
-            `${rev} · ${changes.length} change${changes.length === 1 ? '' : 's'} not heard: F5 or loop (L)`,
+        ? el('div', { class: 'small warn', title: `Since the render ${rev}:\n· ${changes.slice(0, 30).join('\n· ')}${changes.length > 30 ? '\n…' : ''}\n\nPlay and Loop play the session as it is, so they have these. This lane still draws ${rev}.` }, [
+            `${rev} · ${changes.length} change${changes.length === 1 ? '' : 's'} since: Play hears them, F5 renders`,
           ])
         : el('div', { class: 'muted small' }, [u === 'untracked' ? `${rev} · made before renders kept their mix` : rev]);
     return el('div', { class: `arr-head lane master${changes.length ? ' stale' : ''}`, style: `height:${LANE}px`, 'data-ent': 'master' }, [
@@ -938,7 +976,20 @@ export class ArrangeTab implements Tab {
       g.fillRect(a, TRACKS, b - a, h - TRACKS);
     }
 
-    const loop = this.looper?.span;
+    // the bars a drag across the ruler would loop
+    const lb = this.loopDrag && Math.abs(this.loopDrag.x1 - this.loopDrag.x0) > 6 ? this.loopBars(this.loopDrag) : null;
+    if (lb) {
+      const bs = this.store.barSeconds;
+      const a = x((lb[0] - 1) * bs);
+      const b = x(lb[1] * bs);
+      g.fillStyle = '#3fb3a833';
+      g.fillRect(a, 0, b - a, h);
+      g.strokeStyle = '#3fb3a8';
+      g.strokeRect(a + 0.5, 0.5, b - a - 1, RULER - 1);
+      g.fillStyle = '#bff3ee';
+      g.fillText(lb[0] === lb[1] ? `⟳ bar ${lb[0]}` : `⟳ bars ${lb[0]}–${lb[1]}`, a + 4, 15);
+    }
+    const loop = lb ? null : this.looper?.span;
     if (loop) {
       const a = x(loop[0]);
       const b = x(loop[1]);

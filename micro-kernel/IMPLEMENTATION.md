@@ -307,8 +307,27 @@ output panels sit underneath. The right is a second tab group holding the DAW:
 Arrange (pinned), Mixer and Charts. Both column widths and the panel height are
 dragged with sashes and remembered. The title bar holds the transport, the A/B
 button and Render. A/B swaps between the render and the reference at the same
-position. Keys: F5 render, Space play, A toggles A/B, D opens the Shape tab on the selection,
-Ctrl+L chat, Ctrl+J panel, Ctrl+B side bar.
+position. Keys: F5 render, Space play, L loop, A toggles A/B, D opens the Shape tab on the
+selection, Ctrl+L chat, Ctrl+J panel, Ctrl+B side bar.
+
+**What Play plays** (`player.ts`, `loop.ts`). A render is played only while it is still the
+session. After a mute, a solo, a fader move or an edit it is not, and Play plays the
+session as it is. The kernel renders a few bars at a time just ahead of the playhead
+(the plan renderer, with a pre-roll). The page plays them end to end on the audio
+clock, at the session's sample rate. The first stretch is four bars, so it comes
+quickly; the following ones are eight. When the session changes while this plays, the
+bars under the playhead are rendered again and take over at the same place in the
+song with a short crossfade. The same happens when a change arrives while a render is
+playing. A loop is the same thing over fixed bars: drag across the bar numbers in
+Arrange, press L, or double-click a section. Rendering (F5) stays the way to measure a
+mix and keep it as a revision.
+
+Three things make what is heard the render itself. Every stretch is scheduled on a
+whole frame of the audio clock, because a start between two samples makes the browser
+interpolate. Takes are fetched past the browser's cache: each is written to the same
+file, and the cache's check works on one-second timestamps. The page decides that a
+render is still the session by comparing values, not text, since the kernel writes a
+session's keys in different orders in different answers.
 
 **The assistants** (`assist.rs`, `views/assistant.ts`, `tools.ts`). The page keeps
 the conversation in chat-completions form. DeepSeek (`api.deepseek.com`) takes it

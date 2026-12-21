@@ -1,9 +1,12 @@
 /**
  * The transport. What plays is a render (the master bounce of a revision)
  * or the reference (the released master), streamed from the kernel. A/B
- * switches between them at the same point in the song. There is no live mix
- * in the page; a change is heard by rendering it, which takes seconds and
- * leaves a measured, recorded revision behind every time.
+ * switches between them at the same point in the song.
+ *
+ * A render is played only while it is still the session. Once the session
+ * has moved on (a mute, a solo, a fader, an edit), `live` takes the play:
+ * the studio then plays the session as it is, a few bars at a time
+ * (loop.ts). Rendering stays the way to measure a mix and keep a revision.
  */
 
 import type { Store } from './store';
@@ -19,6 +22,11 @@ export class Player {
   private offset = 0;
   private raf = 0;
   private listeners = new Set<() => void>();
+  /** Set by the studio: plays the session as it is from a song position
+   * when no render has it. True when it took the play. */
+  live: ((seconds: number) => boolean) | null = null;
+  /** Set by the studio: told when the playhead is moved by hand. */
+  onSeek: ((seconds: number) => void) | null = null;
 
   constructor(private store: Store) {
     this.audio.preload = 'auto';
@@ -65,7 +73,7 @@ export class Player {
     this.source = source;
     const seek = () => {
       this.audio.currentTime = Math.max(0, at - this.offset);
-      if (was && keepPlaying) void this.audio.play();
+      if (was && keepPlaying) void this.play();
       this.audio.removeEventListener('loadedmetadata', seek);
     };
     this.audio.addEventListener('loadedmetadata', seek);
@@ -106,6 +114,13 @@ export class Player {
   }
 
   async play(): Promise<void> {
+    // the playhead is where the song is, whatever played last (a loop, a
+    // run of the live mix); a render that is not the session is not played
+    const at = this.store.playhead;
+    if (this.source === 'render' && this.live?.(at)) return;
+    if (this.audio.src && this.audio.readyState >= 1 && Math.abs(this.position() - at) > 0.05) {
+      this.audio.currentTime = Math.max(0, at - this.offset);
+    }
     if (!this.audio.src) {
       const latest = this.store.latest();
       if (latest) this.load(latest.revision);
@@ -144,6 +159,7 @@ export class Player {
     else this.audio.addEventListener('loadedmetadata', set, { once: true });
     this.store.playhead = s;
     this.store.emit('playhead');
+    this.onSeek?.(s);
   }
 
   /** Play from a song position: the given source, or what is loaded. */

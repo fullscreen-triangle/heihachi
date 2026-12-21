@@ -73,6 +73,27 @@ async function main() {
   plans.onChange(() => {
     if (plans.playing || plans.rendering) looper.stop();
   });
+  // A render is played only while it is still the session. After a mute, a
+  // solo, a fader move or an edit, Play plays the session as it is (loop.ts).
+  const renderIsCurrent = (): boolean => {
+    const rev = store.latest()?.revision;
+    if (!rev) return false;
+    const u = store.unheard(rev);
+    return Array.isArray(u) && u.length === 0;
+  };
+  player.live = (seconds) => {
+    if (!store.session || renderIsCurrent()) return false;
+    plans.stop();
+    void looper.run(seconds);
+    return true;
+  };
+  player.onSeek = (seconds) => {
+    if (looper.running) void looper.run(seconds);
+  };
+  // a change while a render plays: the session takes over where the song is
+  store.on('session', () => {
+    if (!player.audio.paused && player.source === 'render' && !looper.playing && !renderIsCurrent()) void looper.run(player.position());
+  });
   /** What L loops: what you point at, else the section under the playhead,
    * else the 4 bars from it. Always whole bars. */
   const loopTarget = (): LoopRegion | null => {
@@ -344,7 +365,7 @@ async function main() {
   const loopBtn = button('', toggleLoop, {
     cls: 'icon-btn tb',
     icon: 'loop',
-    title: 'Loop (L): what you point at, else the section under the playhead. The loop renders with the mix as it is now, and again after every mute, solo or fader move. Double-click a section to loop it.',
+    title: 'Loop (L): what you point at, else the section under the playhead, else four bars from it. Or drag across the bar numbers in Arrange to loop those bars. The loop plays the mix as it is now: a mute, solo or fader move is heard on its next round. Double-click a section to loop it.',
   });
   // a loop playing: its bars, and whether a new take is rendering
   const loopChip = el('span', { class: 'tb-plan' });
@@ -352,12 +373,23 @@ async function main() {
     clear(loopChip);
     loopBtn.classList.toggle('on', looper.playing);
     const r = looper.region;
-    if (!r) return;
+    if (!r) {
+      if (looper.running) {
+        loopChip.append(
+          el('span', { class: `chip plan${looper.updating ? ' busy' : ''}`, title: 'Playing the session as it is now, a few bars at a time: a mute, a solo, a fader move or an edit is heard within about a second. Render (F5) measures the mix and keeps it as a revision.' }, [
+            `▶ the mix as it is${looper.updating ? ' · rendering…' : ''}`,
+          ]),
+        );
+      }
+      drawUnheard();
+      return;
+    }
     const x = el('button', { class: 'chip-x', title: 'Stop the loop (L)' }, ['■']);
     x.addEventListener('click', () => looper.stop());
+    const bars = r.from === r.to ? `bar ${r.from}` : `bars ${r.from}–${r.to}`;
     loopChip.append(
       el('span', { class: `chip plan${looper.updating ? ' busy' : ''}`, title: 'The loop hears the mix as it is now: change a mute, solo or fader and the next take has it.' }, [
-        `⟳ ${r.label} · bars ${r.from}–${r.to}${looper.updating ? ' · rendering…' : ''}`,
+        `⟳ ${/^bars? \d/.test(r.label) ? '' : `${r.label} · `}${bars}${looper.updating ? ' · rendering…' : ''}`,
         x,
       ]),
     );
@@ -374,8 +406,8 @@ async function main() {
     if (!Array.isArray(u) || !u.length) return;
     const b = el('button', {
       class: 'chip warn',
-      title: `Playback is the render ${rev}; it does not have:\n· ${u.slice(0, 30).join('\n· ')}${u.length > 30 ? `\n… and ${u.length - 30} more` : ''}\n\nRender (F5) to hear the whole song with them, or loop a part (L) to hear them in seconds.`,
-    }, [`⚠ ${u.length} change${u.length === 1 ? '' : 's'} not in ${rev}`]);
+      title: `Since the render ${rev}:\n· ${u.slice(0, 30).join('\n· ')}${u.length > 30 ? `\n… and ${u.length - 30} more` : ''}\n\nPlay and Loop hear them: they play the session as it is. Click to render (F5), which measures the mix and keeps it as a revision.`,
+    }, [`${u.length} change${u.length === 1 ? '' : 's'} since ${rev}`]);
     b.addEventListener('click', () => void doRender());
     unheardChip.append(b);
   };

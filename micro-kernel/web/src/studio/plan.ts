@@ -88,7 +88,8 @@ export class PlanPlayer {
     const ctx = this.ctx;
     const buffers = await Promise.all(
       report.passes.map(async (p) => {
-        const res = await fetch(this.store.api.media(p.url));
+        // not from the cache: a plan rendered again within a second would come back as it was
+        const res = await fetch(this.store.api.media(p.url), { cache: 'no-store' });
         if (!res.ok) throw new Error(`pass ${p.index + 1}: ${res.status}`);
         return ctx.decodeAudioData(await res.arrayBuffer());
       }),
