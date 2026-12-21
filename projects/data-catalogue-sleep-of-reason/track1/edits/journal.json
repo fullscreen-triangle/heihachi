@@ -1,0 +1,140 @@
+{
+  "base": "8c114f75be18edbe21d9c398b46affa80d6c56bebca8861d1a6bbcfb08dc68d5",
+  "entries": [
+    {
+      "file": "edits/0001-key.edit",
+      "from": 1,
+      "to": 3,
+      "sha": "798168f10df5b77e71f8c23babbb7d215b0742478e42f0964d170062576b9ea2",
+      "by": "assistant",
+      "at": "2026-12-20T23:24:35Z",
+      "after": "63376e2d9ed0b0b0cefb0d1261944f1ef03be440e7fab62f04f280ccc5f4577e"
+    },
+    {
+      "file": "edits/0002-kick-punch-and-knock.edit",
+      "from": 1,
+      "to": 40,
+      "sha": "da8f3ebda32e26fc3ff158e9f55fea1511acb59f555d6113bd9abc9dea254e08",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:11Z",
+      "after": "2c0805af38aade8d042a921486aae964d2de3cf5a85a599e563de4d76170195b"
+    },
+    {
+      "file": "edits/0003-low-kick-sub-answer.edit",
+      "from": 1,
+      "to": 18,
+      "sha": "2ec1f6562b4f368beed0ea0aca98701a23e76ff78390bd3fcfa2a7e915d528ad",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:11Z",
+      "after": "e23711c97496765bdbc4f66cd7998f38f6d52c876d6ab4262e28028908383e33"
+    },
+    {
+      "file": "edits/0004-snare-crack-and-ring.edit",
+      "from": 1,
+      "to": 41,
+      "sha": "a67ea6f80559ad5abffe8da8d01bf5737a51783d17f2528ad4cbfca67b89f7c0",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:11Z",
+      "after": "b5366bf615adee77b3dc2dd6eb65c46d53d29e4a4a87603e4bb729fc685366e4"
+    },
+    {
+      "file": "edits/0005-ghost-snares-ring-ghosts.edit",
+      "from": 1,
+      "to": 17,
+      "sha": "c2081845b89421703c3ea9a14f79fe1027b7dcd02436b3955244b1ae7c6d7a43",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:11Z",
+      "after": "746fe74f8f6aaa17ed77ca279855341e6fba7ab6af9cfc1456e547b6ea6516e9"
+    },
+    {
+      "file": "edits/0006-hats-interlocking-hats.edit",
+      "from": 1,
+      "to": 19,
+      "sha": "b5c79a791ea202f21f66a5b136d459cd8ff78dc6fbaa81c40c49dd1c32ec4683",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:11Z",
+      "after": "ef0c2d458591adb777d4eb7fe63078d7e99d125535bd59a2e25b0f9de3fecdd0"
+    },
+    {
+      "file": "edits/0007-shuffle-ticks-and-rim.edit",
+      "from": 1,
+      "to": 24,
+      "sha": "a4dc426cdf46ddca7122ceecb3cb55ba0a47c5ee552d9a26b42012385390a95a",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:11Z",
+      "after": "29e88efa3c659ce6eff8722d816fa081e1a1e6c19df4433e5db8429270e43599"
+    },
+    {
+      "file": "edits/0008-bass-shots-stab-in-the-stops.edit",
+      "from": 1,
+      "to": 7,
+      "sha": "4d43e0eefbab74cc23d0a079d97dd94ee46603551e04388128c2a1ed20065d50",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:13Z",
+      "after": "6a792dc0f9cbf40b08c5f24172e942df5fa7ffe276d48e9f880fe1477227a1f2"
+    },
+    {
+      "file": "edits/0009-bass-shots-short-hits.edit",
+      "from": 1,
+      "to": 8,
+      "sha": "6fa367084d2ba42d8f2b48fb1270077c41c019e5d3281aefe893ae0e4607259c",
+      "by": "assistant",
+      "at": "2026-12-20T23:25:14Z",
+      "after": "f889b39131b5f94ac589cb9b8e50618c1dc2b87234b0ef65a3b6f2c17d909dae"
+    },
+    {
+      "file": "edits/0010-loud-and-dry-balance-two-clips-and-a-lim.edit",
+      "from": 1,
+      "to": 12,
+      "sha": "6eacf64c5c23e6e3239e280382a651d1ec37697d32b46504995c99f8def2ca67",
+      "by": "assistant",
+      "at": "2026-12-20T23:28:59Z",
+      "after": "d6d574e5d2f3061440139307d6ca030d61be144d35a0a9859320c692b8fee030"
+    },
+    {
+      "file": "edits/0011-by-hand.edit",
+      "from": 2,
+      "to": 2,
+      "sha": "53b870499facebbe46806ba6a8685510d1ccf3a1927f3ce4a6a9283d42e8b7a3",
+      "by": "you",
+      "at": "2026-12-21T00:13:12Z",
+      "after": "7a06edf668206979869348098a45d192c5067b688865bcc4eb1c4c093c78211a"
+    },
+    {
+      "file": "edits/0011-by-hand.edit",
+      "from": 3,
+      "to": 3,
+      "sha": "c90c7f27e7fb930334d15299fac93b6e9c10339faca7e7b25244796436b031ef",
+      "by": "you",
+      "at": "2026-12-21T00:13:16Z",
+      "after": "5c24cd7ba8f604a6754035244985f75b921290fcda42670598f21826e0a89cca"
+    },
+    {
+      "file": "edits/0012-take-out-the-first-attempt.edit",
+      "from": 1,
+      "to": 13,
+      "sha": "f303d480f73e226acea60d4f8889946e15385a66b8e50f60c108feef99e6cc7f",
+      "by": "you",
+      "at": "2026-12-21T18:52:17Z",
+      "after": "0833d8002b98fe9adcd0be70fd7f970d0f5785f5cc89acdeee7e0e18b7287c93"
+    },
+    {
+      "file": "edits/0013-kick-body-punch-and-knock.edit",
+      "from": 1,
+      "to": 60,
+      "sha": "1edadbf3e646b170af03ec1e0e72e9f238d507b4ab659b5383485dd438d7f24e",
+      "by": "you",
+      "at": "2026-12-21T18:52:17Z",
+      "after": "8c15ae894e3bca5d5d363b855f2d507e78867cb5bc6980c466a3ad50c109871c"
+    },
+    {
+      "file": "edits/0014-low-kick-body-sub-and-knock.edit",
+      "from": 1,
+      "to": 46,
+      "sha": "b6c0ebf5558590e82466a505afbe9a3fe3ea4f2df17fdf302ac7d7355ca6751b",
+      "by": "you",
+      "at": "2026-12-21T18:52:17Z",
+      "after": "a31f19a83b980eca08e3f7cda2890431b5fefd2110338d13b67725163e5416b8"
+    }
+  ]
+}

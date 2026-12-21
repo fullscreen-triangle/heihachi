@@ -1,0 +1,60 @@
+edit kick: body punch and knock
+sample kick = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Kick/DR1_Kick_20.wav" 0s to 0.163s fade 0
+sample kick-punch = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Kick/RW1_Maybe_Kick.wav" 0s to 0.153s fade 0
+sample kick-top = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Kick/DAA_BangHai_Kick_3.wav" 0s to 0.342s fade 0
+track kick-body = sample kick at bar 1
+clip kick-body at bar 1: length 150ms
+clips kick-body: add length 150ms at bar 1.5625
+clips kick-body: add length 150ms at bar 2, bar 2.5625
+clips kick-body: add length 150ms at bar 3
+clips kick-body: add length 150ms at bar 4
+clips kick-body: add length 150ms at bar 5, bar 5.5625
+clips kick-body: add length 150ms at bar 6, bar 6.5625
+clips kick-body: add length 150ms at bar 7
+clips kick-body: add length 150ms at bar 8
+clips kick-body: add length 150ms at bar 9, bar 9.5, bar 9.5625
+clips kick-body: add length 150ms at bar 10, bar 10.5625
+clips kick-body: add length 150ms at bar 11
+clips kick-body: add length 150ms at bar 12
+clips kick-body: add length 150ms at bar 13, bar 13.5625
+clips kick-body: add length 150ms at bar 14, bar 14.5625
+clips kick-body: add length 150ms at bar 15
+clips kick-body: add length 150ms at bar 16
+track kick-punch = sample kick-punch at bar 1
+clip kick-punch at bar 1: length 140ms
+clips kick-punch: add length 140ms at bar 1.5625
+clips kick-punch: add length 140ms at bar 2, bar 2.5625
+clips kick-punch: add length 140ms at bar 3
+clips kick-punch: add length 140ms at bar 4
+clips kick-punch: add length 140ms at bar 5, bar 5.5625
+clips kick-punch: add length 140ms at bar 6, bar 6.5625
+clips kick-punch: add length 140ms at bar 7
+clips kick-punch: add length 140ms at bar 8
+clips kick-punch: add length 140ms at bar 9, bar 9.5, bar 9.5625
+clips kick-punch: add length 140ms at bar 10, bar 10.5625
+clips kick-punch: add length 140ms at bar 11
+clips kick-punch: add length 140ms at bar 12
+clips kick-punch: add length 140ms at bar 13, bar 13.5625
+clips kick-punch: add length 140ms at bar 14, bar 14.5625
+clips kick-punch: add length 140ms at bar 15
+clips kick-punch: add length 140ms at bar 16
+track kick-knock = sample kick-top at bar 1
+clip kick-knock at bar 1: length 70ms
+clips kick-knock: add length 70ms at bar 1.5625
+clips kick-knock: add length 70ms at bar 2, bar 2.5625
+clips kick-knock: add length 70ms at bar 3
+clips kick-knock: add length 70ms at bar 4
+clips kick-knock: add length 70ms at bar 5, bar 5.5625
+clips kick-knock: add length 70ms at bar 6, bar 6.5625
+clips kick-knock: add length 70ms at bar 7
+clips kick-knock: add length 70ms at bar 8
+clips kick-knock: add length 70ms at bar 9, bar 9.5, bar 9.5625
+clips kick-knock: add length 70ms at bar 10, bar 10.5625
+clips kick-knock: add length 70ms at bar 11
+clips kick-knock: add length 70ms at bar 12
+clips kick-knock: add length 70ms at bar 13, bar 13.5625
+clips kick-knock: add length 70ms at bar 14, bar 14.5625
+clips kick-knock: add length 70ms at bar 15
+clips kick-knock: add length 70ms at bar 16
+track kick-punch: gain = -3
+track kick-knock: gain = -5; insert eq hp_hz 150

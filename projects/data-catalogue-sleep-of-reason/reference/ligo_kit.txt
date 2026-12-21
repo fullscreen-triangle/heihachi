@@ -1,0 +1,84 @@
+
+== kick A on the downbeat (16th 1): 12 hits
+   Hz        31   40   50   63   80  100  125  160  200  250  315  400  500  630  800   1k 1.2k 1.6k   2k 2.5k 3.1k   4k   5k 6.3k   8k  10k 12.5k  16k
+   0-50 ms  -35  -35  -33  -24  -16   -9   -7   -9  -14  -20  -23  -23  -24  -27  -25  -24  -27  -28  -28  -27  -33  -32  -32  -33  -34  -35  -36  -40
+   pre      -15  -14  -13  -15  -21  -30  -21  -22  -30  -31  -38  -31  -27  -39  -43  -49  -51  -53  -51  -52  -50  -49  -47  -50  -52  -57  -61  -65
+   side     -44  -45  -44  -44  -43  -38  -37  -32  -36  -33  -30  -25  -24  -22  -21  -25  -28  -30  -31  -30  -32  -33  -35  -34  -37  -37  -39  -46
+   sample peak in the hit: median 0.00 dBFS; hits at full scale: 100%
+   40-120   peak   -1.0 dB at +40.2 ms, +11.8 dB over what came before; to -10/-20/-30 dB: 40/>350/>350 ms
+   120-300  peak   -1.4 dB at +14.1 ms, +21.8 dB over what came before; to -10/-20/-30 dB: 16/22/>350 ms
+   300-1k   peak   -7.7 dB at  +4.1 ms, +17.5 dB over what came before; to -10/-20/-30 dB: 12/111/>350 ms
+   1k-5k    peak   -6.6 dB at  +2.1 ms, +35.4 dB over what came before; to -10/-20/-30 dB: 11/42/344 ms
+   5k-16k   peak  -15.7 dB at  +2.5 ms, +33.4 dB over what came before; to -10/-20/-30 dB: 11/334/346 ms
+
+== kick A on 16th 10: 6 hits
+   Hz        31   40   50   63   80  100  125  160  200  250  315  400  500  630  800   1k 1.2k 1.6k   2k 2.5k 3.1k   4k   5k 6.3k   8k  10k 12.5k  16k
+   0-50 ms  -34  -35  -34  -25  -16   -9   -7   -9  -14  -20  -23  -23  -24  -27  -25  -25  -27  -28  -28  -29  -32  -32  -33  -34  -34  -35  -36  -39
+   pre      -13  -14  -15  -20  -31  -27  -26  -30  -40  -50  -48  -43  -46  -31  -45  -47  -57  -55  -62  -60  -68  -71  -72  -73  -73  -71  -73  -71
+   side     -44  -44  -43  -42  -40  -36  -35  -32  -35  -36  -31  -26  -26  -22  -21  -25  -28  -29  -31  -30  -28  -32  -34  -34  -36  -36  -37  -43
+   sample peak in the hit: median 0.00 dBFS; hits at full scale: 100%
+   40-120   peak   -0.7 dB at +46.3 ms, +19.6 dB over what came before; to -10/-20/-30 dB: 35/221/>350 ms
+   120-300  peak   -1.4 dB at +14.6 ms, +25.3 dB over what came before; to -10/-20/-30 dB: 16/22/46 ms
+   300-1k   peak   -8.4 dB at  +4.7 ms, +21.7 dB over what came before; to -10/-20/-30 dB: 8/65/83 ms
+   1k-5k    peak   -6.9 dB at  +2.4 ms, +45.8 dB over what came before; to -10/-20/-30 dB: 12/24/84 ms
+   5k-16k   peak  -15.5 dB at  +2.4 ms, +52.8 dB over what came before; to -10/-20/-30 dB: 12/39/40 ms
+
+== low kick B on 16th 14: 8 hits
+   Hz        31   40   50   63   80  100  125  160  200  250  315  400  500  630  800   1k 1.2k 1.6k   2k 2.5k 3.1k   4k   5k 6.3k   8k  10k 12.5k  16k
+   0-50 ms  -29  -27  -22  -14   -9   -9  -16  -24  -21  -17  -24  -26  -25  -26  -23  -23  -23  -24  -22  -24  -27  -26  -27  -28  -28  -31  -33  -36
+   pre      -14  -13  -13  -17  -25  -19  -20  -24  -27  -33  -42  -48  -43  -34  -36  -41  -46  -40  -38  -37  -36  -36  -35  -34  -35  -37  -39  -44
+   side     -47  -49  -48  -41  -36  -35  -38  -37  -33  -30  -29  -20  -22  -20  -21  -24  -28  -27  -30  -29  -30  -30  -30  -33  -34  -33  -35  -42
+   sample peak in the hit: median 0.00 dBFS; hits at full scale: 100%
+   40-120   peak   -2.5 dB at +44.1 ms,  +7.6 dB over what came before; to -10/-20/-30 dB: 18/234/>350 ms
+   120-300  peak   -8.5 dB at +10.7 ms, +11.3 dB over what came before; to -10/-20/-30 dB: 48/53/>350 ms
+   300-1k   peak   -6.2 dB at  +6.0 ms, +25.8 dB over what came before; to -10/-20/-30 dB: 6/29/234 ms
+   1k-5k    peak   -7.5 dB at +11.4 ms, +28.4 dB over what came before; to -10/-20/-30 dB: 2/15/44 ms
+   5k-16k   peak  -14.9 dB at  +2.3 ms, +19.8 dB over what came before; to -10/-20/-30 dB: 17/30/37 ms
+
+== snare C on beats 2 and 4 (16ths 5 and 13): 18 hits
+   Hz        31   40   50   63   80  100  125  160  200  250  315  400  500  630  800   1k 1.2k 1.6k   2k 2.5k 3.1k   4k   5k 6.3k   8k  10k 12.5k  16k
+   0-50 ms  -20  -19  -18  -20  -27  -30  -28  -29  -33  -39  -35  -34  -29  -17  -21  -28  -27  -26  -24  -24  -25  -23  -22  -21  -21  -21  -22  -25
+   pre      -15  -14  -13  -15  -21  -26  -20  -22  -27  -31  -32  -33  -33  -39  -36  -38  -41  -42  -47  -42  -38  -38  -37  -40  -42  -46  -54  -65
+   side     -68  -66  -63  -62  -60  -58  -61  -59  -56  -53  -49  -45  -38  -40  -42  -36  -36  -32  -28  -29  -27  -24  -23  -21  -21  -23  -25  -37
+   sample peak in the hit: median 0.00 dBFS; hits at full scale: 100%
+   40-120   peak   -6.2 dB at +46.9 ms,  +4.7 dB over what came before; to -10/-20/-30 dB: 17/>350/>350 ms
+   120-300  peak  -18.3 dB at +43.8 ms,  +1.8 dB over what came before; to -10/-20/-30 dB: 265/>350/>350 ms
+   300-1k   peak   -4.6 dB at  +5.1 ms, +21.9 dB over what came before; to -10/-20/-30 dB: 13/48/60 ms
+   1k-5k    peak   -9.6 dB at  +2.5 ms, +23.8 dB over what came before; to -10/-20/-30 dB: 12/55/63 ms
+   5k-16k   peak  -10.9 dB at  +2.8 ms, +29.9 dB over what came before; to -10/-20/-30 dB: 13/55/61 ms
+
+== bright hit a 16th after a kick: 30 hits
+   Hz        31   40   50   63   80  100  125  160  200  250  315  400  500  630  800   1k 1.2k 1.6k   2k 2.5k 3.1k   4k   5k 6.3k   8k  10k 12.5k  16k
+   0-50 ms  -14  -12  -11  -14  -24  -22  -18  -19  -25  -26  -30  -28  -29  -34  -31  -31  -33  -31  -28  -27  -29  -29  -28  -28  -26  -25  -27  -32
+   pre      -15  -13  -11  -11  -16  -26  -25  -22  -25  -28  -30  -31  -29  -30  -27  -27  -29  -24  -25  -24  -26  -26  -27  -29  -29  -30  -34  -39
+   side     -53  -52  -51  -51  -48  -47  -44  -43  -41  -36  -36  -30  -27  -38  -35  -32  -32  -34  -35  -32  -33  -35  -35  -36  -33  -32  -36  -49
+   sample peak in the hit: median 0.00 dBFS; hits at full scale: 93%
+   40-120   peak   -4.4 dB at +13.8 ms,  +1.9 dB over what came before; to -10/-20/-30 dB: >350/>350/>350 ms
+   120-300  peak  -12.8 dB at +11.7 ms,  +6.2 dB over what came before; to -10/-20/-30 dB: 202/>350/>350 ms
+   300-1k   peak  -17.2 dB at  +4.5 ms,  +4.7 dB over what came before; to -10/-20/-30 dB: 33/>350/>350 ms
+   1k-5k    peak  -13.5 dB at  -2.6 ms,  +5.3 dB over what came before; to -10/-20/-30 dB: 6/113/>350 ms
+   5k-16k   peak  -17.3 dB at  -2.8 ms,  +7.5 dB over what came before; to -10/-20/-30 dB: 68/127/>350 ms
+
+== kick A, bars 41-48 (before the snare enters): 12 hits
+   Hz        31   40   50   63   80  100  125  160  200  250  315  400  500  630  800   1k 1.2k 1.6k   2k 2.5k 3.1k   4k   5k 6.3k   8k  10k 12.5k  16k
+   0-50 ms  -35  -35  -33  -24  -16   -9   -7   -9  -14  -20  -23  -23  -24  -27  -25  -25  -27  -29  -28  -28  -34  -34  -34  -35  -38  -39  -40  -44
+   pre      -17  -17  -17  -19  -26  -26  -24  -27  -32  -36  -45  -53  -50  -50  -52  -52  -53  -56  -52  -53  -51  -50  -50  -50  -53  -58  -61  -69
+   side     -47  -46  -45  -45  -46  -41  -40  -34  -36  -35  -31  -26  -26  -23  -22  -25  -28  -29  -31  -31  -32  -32  -35  -36  -40  -43  -43  -49
+   sample peak in the hit: median 0.00 dBFS; hits at full scale: 100%
+   40-120   peak   -0.8 dB at +46.1 ms, +15.9 dB over what came before; to -10/-20/-30 dB: 35/>350/>350 ms
+   120-300  peak   -1.2 dB at +14.4 ms, +26.8 dB over what came before; to -10/-20/-30 dB: 16/26/74 ms
+   300-1k   peak   -8.2 dB at  +4.2 ms, +34.2 dB over what came before; to -10/-20/-30 dB: 13/56/123 ms
+   1k-5k    peak   -6.6 dB at  +2.4 ms, +37.0 dB over what came before; to -10/-20/-30 dB: 11/20/83 ms
+   5k-16k   peak  -15.7 dB at  +2.3 ms, +34.1 dB over what came before; to -10/-20/-30 dB: 7/14/39 ms
+
+== low kick B, the dotted run in bars 43, 47, 51, 55: 16 hits
+   Hz        31   40   50   63   80  100  125  160  200  250  315  400  500  630  800   1k 1.2k 1.6k   2k 2.5k 3.1k   4k   5k 6.3k   8k  10k 12.5k  16k
+   0-50 ms  -29  -26  -19  -13  -10  -10  -16  -23  -20  -17  -21  -23  -25  -25  -21  -24  -24  -24  -23  -25  -27  -27  -28  -29  -30  -34  -37  -39
+   pre      -14  -13  -13  -14  -19  -25  -20  -21  -29  -28  -31  -31  -37  -34  -34  -39  -47  -47  -48  -47  -45  -47  -49  -49  -52  -54  -61  -66
+   side     -44  -43  -41  -37  -34  -34  -36  -34  -32  -26  -25  -20  -21  -19  -21  -24  -27  -28  -29  -29  -30  -30  -31  -35  -38  -40  -43  -47
+   sample peak in the hit: median 0.00 dBFS; hits at full scale: 100%
+   40-120   peak   -2.4 dB at +29.8 ms,  +9.3 dB over what came before; to -10/-20/-30 dB: 195/>350/>350 ms
+   120-300  peak   -9.0 dB at +11.0 ms, +11.4 dB over what came before; to -10/-20/-30 dB: 50/>350/>350 ms
+   300-1k   peak   -6.8 dB at  +6.1 ms, +20.6 dB over what came before; to -10/-20/-30 dB: 9/135/>350 ms
+   1k-5k    peak   -9.2 dB at  +5.2 ms, +29.1 dB over what came before; to -10/-20/-30 dB: 14/28/231 ms
+   5k-16k   peak  -16.6 dB at  +2.5 ms, +31.8 dB over what came before; to -10/-20/-30 dB: 17/23/213 ms

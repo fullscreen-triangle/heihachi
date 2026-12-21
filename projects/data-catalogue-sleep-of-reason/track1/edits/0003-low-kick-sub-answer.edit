@@ -1,0 +1,18 @@
+edit low kick: sub answer
+sample low-kick = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Lofi Hip Hop/Drum/Kick/DWB_Kick_19.wav" 0s to 0.386s fade 0
+track low-kick = sample low-kick at bar 1.8125
+clip low-kick at bar 1.8125: length 200ms
+clips low-kick: add length 200ms at bar 2.1875, bar 2.9375
+clips low-kick: add length 200ms at bar 3.8125
+clips low-kick: add length 200ms at bar 5.8125
+clips low-kick: add length 200ms at bar 6.1875, bar 6.9375
+clips low-kick: add length 200ms at bar 7.9375
+clips low-kick: add length 200ms at bar 8.4375, bar 8.625
+clips low-kick: add length 200ms at bar 9.5625, bar 9.9375
+clips low-kick: add length 200ms at bar 10.8125
+clips low-kick: add length 200ms at bar 11.1875, bar 11.9375
+clips low-kick: add length 200ms at bar 12.375
+clips low-kick: add length 200ms at bar 13.8125
+clips low-kick: add length 200ms at bar 14.1875, bar 14.9375
+clips low-kick: add length 200ms at bar 15.9375
+track low-kick: gain = -1

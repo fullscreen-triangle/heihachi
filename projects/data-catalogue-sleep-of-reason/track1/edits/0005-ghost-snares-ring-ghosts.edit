@@ -1,0 +1,17 @@
+edit ghost snares: ring ghosts
+sample ghost = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Snare/RW1_Ring_Snare.wav" 0s to 0.162s fade 0 gain -10
+track ghost = sample ghost at bar 3.1875
+clip ghost at bar 3.1875: length 60ms
+clips ghost: add length 60ms at bar 3.6875
+clips ghost: add length 60ms at bar 4.875, bar 4.9375
+clips ghost: add length 60ms at bar 5.1875, bar 5.6875, bar 5.875
+clips ghost: add length 60ms at bar 6.0625, bar 6.4375, bar 6.625
+clips ghost: add length 60ms at bar 7.1875, bar 7.75
+clips ghost: add length 60ms at bar 9.0625, bar 9.4375, bar 9.625
+clips ghost: add length 60ms at bar 10.1875, bar 10.6875, bar 10.875
+clips ghost: add length 60ms at bar 11.0625, bar 11.4375
+clips ghost: add length 60ms at bar 12.875, bar 12.9375
+clips ghost: add length 60ms at bar 13.1875, bar 13.6875, bar 13.875
+clips ghost: add length 60ms at bar 14.0625, bar 14.4375, bar 14.625
+clips ghost: add length 60ms at bar 15.1875, bar 15.75
+clips ghost: add length 60ms at bar 16.1875

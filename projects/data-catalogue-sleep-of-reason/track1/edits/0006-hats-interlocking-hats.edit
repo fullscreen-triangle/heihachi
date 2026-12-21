@@ -1,0 +1,19 @@
+edit hats: interlocking hats
+sample hat = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Hi Hat/DR1_Closed_Hat_01.wav" 0s to 0.096s fade 0
+track hat = sample hat at bar 3.125
+clip hat at bar 3.125: length 60ms
+clips hat: add length 60ms at bar 3.375, bar 3.5625, bar 3.75, bar 3.9375
+clips hat: add length 60ms at bar 4.125
+clips hat: add length 60ms at bar 5.125, bar 5.375, bar 5.5625, bar 5.75, bar 5.9375
+clips hat: add length 60ms at bar 6.125, bar 6.3125, bar 6.5, bar 6.6875, bar 6.875
+clips hat: add length 60ms at bar 7.125, bar 7.375, bar 7.5625, bar 7.75
+clips hat: add length 60ms at bar 8.125, bar 8.375
+clips hat: add length 60ms at bar 9.125, bar 9.3125, bar 9.5, bar 9.6875, bar 9.875
+clips hat: add length 60ms at bar 10.125, bar 10.375, bar 10.5625, bar 10.75, bar 10.9375
+clips hat: add length 60ms at bar 11.125, bar 11.3125, bar 11.5, bar 11.875
+clips hat: add length 60ms at bar 12.125
+clips hat: add length 60ms at bar 13.125, bar 13.375, bar 13.5625, bar 13.75, bar 13.9375
+clips hat: add length 60ms at bar 14.125, bar 14.3125, bar 14.5, bar 14.6875, bar 14.875
+clips hat: add length 60ms at bar 15.125, bar 15.375, bar 15.5625, bar 15.75
+clips hat: add length 60ms at bar 16.125, bar 16.375
+track hat: gain = -11

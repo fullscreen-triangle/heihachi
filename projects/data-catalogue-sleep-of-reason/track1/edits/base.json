@@ -1,0 +1,15 @@
+{
+  "name": "ep-dry-drums",
+  "sample_rate": 44100,
+  "tempo": 172.0,
+  "tracks": [],
+  "buses": [],
+  "master": {
+    "gain_db": 0.0,
+    "pan": 0.0,
+    "mute": false,
+    "solo": false,
+    "inserts": []
+  },
+  "tail_seconds": 4.0
+}

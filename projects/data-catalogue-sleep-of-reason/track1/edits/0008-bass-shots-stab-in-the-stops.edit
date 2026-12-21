@@ -1,0 +1,7 @@
+edit bass shots: stab in the stops
+sample bass-stab = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Bass/RW1_E_Stabber.wav" 0s to 1.396s fade 0 pitch 1 repitch
+track bass-stab = sample bass-stab at bar 4.375
+clip bass-stab at bar 4.375: length 0.625 bars
+clips bass-stab: add length 0.5 bars at bar 12.5
+clips bass-stab: add length 0.25 bars at bar 16.5
+track bass-stab: gain = -3

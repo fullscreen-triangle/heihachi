@@ -1,0 +1,46 @@
+edit low kick: body sub and knock
+sample low-kick = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Lofi Hip Hop/Drum/Kick/DWB_Kick_19.wav" 0s to 0.386s fade 0
+sample low-sub = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Techno/Drum/Kick/SDAM_Kick_01.wav" 0s to 0.494s fade 0
+sample low-top = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Bass Music/Drum/Kick/UGE_Kick_11.wav" 0s to 0.607s fade 0
+track low-body = sample low-kick at bar 1.8125
+clip low-body at bar 1.8125: length 200ms
+clips low-body: add length 200ms at bar 2.8125
+clips low-body: add length 200ms at bar 3.25, bar 3.4375, bar 3.625, bar 3.8125
+clips low-body: add length 200ms at bar 5.8125
+clips low-body: add length 200ms at bar 6.8125
+clips low-body: add length 200ms at bar 7.25, bar 7.4375, bar 7.625, bar 7.8125
+clips low-body: add length 200ms at bar 9.8125
+clips low-body: add length 200ms at bar 10.8125
+clips low-body: add length 200ms at bar 11.25, bar 11.4375, bar 11.625, bar 11.8125
+clips low-body: add length 200ms at bar 13.8125
+clips low-body: add length 200ms at bar 14.8125
+clips low-body: add length 200ms at bar 15.25, bar 15.4375, bar 15.625, bar 15.8125
+track low-sub = sample low-sub at bar 1.8125
+clip low-sub at bar 1.8125: length 250ms
+clips low-sub: add length 250ms at bar 2.8125
+clips low-sub: add length 250ms at bar 3.25, bar 3.4375, bar 3.625, bar 3.8125
+clips low-sub: add length 250ms at bar 5.8125
+clips low-sub: add length 250ms at bar 6.8125
+clips low-sub: add length 250ms at bar 7.25, bar 7.4375, bar 7.625, bar 7.8125
+clips low-sub: add length 250ms at bar 9.8125
+clips low-sub: add length 250ms at bar 10.8125
+clips low-sub: add length 250ms at bar 11.25, bar 11.4375, bar 11.625, bar 11.8125
+clips low-sub: add length 250ms at bar 13.8125
+clips low-sub: add length 250ms at bar 14.8125
+clips low-sub: add length 250ms at bar 15.25, bar 15.4375, bar 15.625, bar 15.8125
+track low-knock = sample low-top at bar 1.8125
+clip low-knock at bar 1.8125: length 90ms
+clips low-knock: add length 90ms at bar 2.8125
+clips low-knock: add length 90ms at bar 3.25, bar 3.4375, bar 3.625, bar 3.8125
+clips low-knock: add length 90ms at bar 5.8125
+clips low-knock: add length 90ms at bar 6.8125
+clips low-knock: add length 90ms at bar 7.25, bar 7.4375, bar 7.625, bar 7.8125
+clips low-knock: add length 90ms at bar 9.8125
+clips low-knock: add length 90ms at bar 10.8125
+clips low-knock: add length 90ms at bar 11.25, bar 11.4375, bar 11.625, bar 11.8125
+clips low-knock: add length 90ms at bar 13.8125
+clips low-knock: add length 90ms at bar 14.8125
+clips low-knock: add length 90ms at bar 15.25, bar 15.4375, bar 15.625, bar 15.8125
+track low-body: gain = -1
+track low-sub: gain = -5; insert eq lp_hz 200
+track low-knock: gain = -9; insert eq hp_hz 150

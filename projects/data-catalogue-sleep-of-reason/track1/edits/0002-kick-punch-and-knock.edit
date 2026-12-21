@@ -1,0 +1,40 @@
+edit kick: punch and knock
+sample kick = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Kick/DR1_Kick_20.wav" 0s to 0.163s fade 0
+sample kick-top = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Kick/DAA_BangHai_Kick_3.wav" 0s to 0.342s fade 0
+track kick = sample kick at bar 1
+clip kick at bar 1: length 150ms
+clips kick: add length 150ms at bar 1.4375
+clips kick: add length 150ms at bar 2, bar 2.5625
+clips kick: add length 150ms at bar 3, bar 3.4375
+clips kick: add length 150ms at bar 4
+clips kick: add length 150ms at bar 5, bar 5.4375
+clips kick: add length 150ms at bar 6, bar 6.5625
+clips kick: add length 150ms at bar 7, bar 7.4375, bar 7.625
+clips kick: add length 150ms at bar 8
+clips kick: add length 150ms at bar 9, bar 9.1875
+clips kick: add length 150ms at bar 10, bar 10.4375
+clips kick: add length 150ms at bar 11, bar 11.5625
+clips kick: add length 150ms at bar 12
+clips kick: add length 150ms at bar 13, bar 13.4375
+clips kick: add length 150ms at bar 14, bar 14.5625
+clips kick: add length 150ms at bar 15, bar 15.4375, bar 15.625
+clips kick: add length 150ms at bar 16, bar 16.4375
+track kick-top = sample kick-top at bar 1
+clip kick-top at bar 1: length 70ms
+clips kick-top: add length 70ms at bar 1.4375
+clips kick-top: add length 70ms at bar 2, bar 2.5625
+clips kick-top: add length 70ms at bar 3, bar 3.4375
+clips kick-top: add length 70ms at bar 4
+clips kick-top: add length 70ms at bar 5, bar 5.4375
+clips kick-top: add length 70ms at bar 6, bar 6.5625
+clips kick-top: add length 70ms at bar 7, bar 7.4375, bar 7.625
+clips kick-top: add length 70ms at bar 8
+clips kick-top: add length 70ms at bar 9, bar 9.1875
+clips kick-top: add length 70ms at bar 10, bar 10.4375
+clips kick-top: add length 70ms at bar 11, bar 11.5625
+clips kick-top: add length 70ms at bar 12
+clips kick-top: add length 70ms at bar 13, bar 13.4375
+clips kick-top: add length 70ms at bar 14, bar 14.5625
+clips kick-top: add length 70ms at bar 15, bar 15.4375, bar 15.625
+clips kick-top: add length 70ms at bar 16, bar 16.4375
+track kick-top: gain = -7

@@ -1,0 +1,8 @@
+edit bass shots: short hits
+sample bass-hit = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Bass/RW1_E_Complex.wav" 0s to 0.698s fade 0 pitch 1 repitch
+track bass-hit = sample bass-hit at bar 6.625
+clip bass-hit at bar 6.625: length 250ms
+clips bass-hit: add length 250ms at bar 10.3125
+clips bass-hit: add length 250ms at bar 14.625
+clips bass-hit: add length 250ms at bar 15.0625
+track bass-hit: gain = -5

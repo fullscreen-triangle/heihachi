@@ -1,0 +1,41 @@
+edit snare: crack and ring
+sample snare = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Snare/CLE_Snare_8.wav" 0s to 0.356s fade 0
+sample snare-ring = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Snare/RW1_Ring_Snare.wav" 0s to 0.162s fade 0
+track snare = sample snare at bar 1.25
+clip snare at bar 1.25: length 130ms
+clips snare: add length 130ms at bar 1.625
+clips snare: add length 130ms at bar 2.375, bar 2.75
+clips snare: add length 130ms at bar 3.25, bar 3.625
+clips snare: add length 130ms at bar 4.25
+clips snare: add length 130ms at bar 5.25, bar 5.625
+clips snare: add length 130ms at bar 6.375, bar 6.75
+clips snare: add length 130ms at bar 7.25, bar 7.8125
+clips snare: add length 130ms at bar 8.25, bar 8.5625, bar 8.75, bar 8.8125, bar 8.875, bar 8.9375
+clips snare: add length 130ms at bar 9.375, bar 9.75
+clips snare: add length 130ms at bar 10.25, bar 10.625
+clips snare: add length 130ms at bar 11.375, bar 11.6875, bar 11.75
+clips snare: add length 130ms at bar 12.25
+clips snare: add length 130ms at bar 13.25, bar 13.625
+clips snare: add length 130ms at bar 14.375, bar 14.75
+clips snare: add length 130ms at bar 15.25, bar 15.8125
+clips snare: add length 130ms at bar 16.25, bar 16.75, bar 16.875, bar 16.9375
+track snare-ring = sample snare-ring at bar 1.25
+clip snare-ring at bar 1.25: length 90ms
+clips snare-ring: add length 90ms at bar 1.625
+clips snare-ring: add length 90ms at bar 2.375, bar 2.75
+clips snare-ring: add length 90ms at bar 3.25, bar 3.625
+clips snare-ring: add length 90ms at bar 4.25
+clips snare-ring: add length 90ms at bar 5.25, bar 5.625
+clips snare-ring: add length 90ms at bar 6.375, bar 6.75
+clips snare-ring: add length 90ms at bar 7.25, bar 7.8125
+clips snare-ring: add length 90ms at bar 8.25, bar 8.5625, bar 8.75, bar 8.8125, bar 8.875, bar 8.9375
+clips snare-ring: add length 90ms at bar 9.375, bar 9.75
+clips snare-ring: add length 90ms at bar 10.25, bar 10.625
+clips snare-ring: add length 90ms at bar 11.375, bar 11.6875, bar 11.75
+clips snare-ring: add length 90ms at bar 12.25
+clips snare-ring: add length 90ms at bar 13.25, bar 13.625
+clips snare-ring: add length 90ms at bar 14.375, bar 14.75
+clips snare-ring: add length 90ms at bar 15.25, bar 15.8125
+clips snare-ring: add length 90ms at bar 16.25, bar 16.75, bar 16.875, bar 16.9375
+track snare: gain = -1
+track snare-ring: gain = -6

@@ -1,0 +1,24 @@
+edit shuffle: ticks and rim
+sample tick = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Drum and Bass/Drum/Hi Hat/FAI_Break_HiHat_158.wav" 0s to 0.055s fade 0
+sample rim = file "C:/Users/kunda/Documents/audio/heihachi/samples/One Shots/Trap/Percussion/TTD_Perc_09.wav" 0s to 0.044s fade 0
+track tick = sample tick at bar 5.40625
+clip tick at bar 5.40625: length 40ms
+clips tick: add length 40ms at bar 5.78125
+clips tick: add length 40ms at bar 6.53125, bar 6.71875, bar 6.90625
+clips tick: add length 40ms at bar 7.40625
+clips tick: add length 40ms at bar 9.53125, bar 9.71875, bar 9.90625
+clips tick: add length 40ms at bar 10.40625, bar 10.78125
+clips tick: add length 40ms at bar 11.53125, bar 11.90625
+clips tick: add length 40ms at bar 13.09375, bar 13.40625, bar 13.78125
+clips tick: add length 40ms at bar 14.09375, bar 14.53125, bar 14.71875, bar 14.90625
+clips tick: add length 40ms at bar 15.09375, bar 15.40625
+track rim = sample rim at bar 9.25
+clip rim at bar 9.25: length 40ms
+clips rim: add length 40ms at bar 9.8125
+clips rim: add length 40ms at bar 10.3125, bar 10.5
+clips rim: add length 40ms at bar 11.25, bar 11.8125
+clips rim: add length 40ms at bar 13.3125, bar 13.5
+clips rim: add length 40ms at bar 14.25, bar 14.8125
+clips rim: add length 40ms at bar 15.3125, bar 15.5
+track tick: gain = -15; pan = 0.25
+track rim: gain = -10; pan = -0.2
