@@ -310,24 +310,43 @@ button and Render. A/B swaps between the render and the reference at the same
 position. Keys: F5 render, Space play, L loop, A toggles A/B, D opens the Shape tab on the
 selection, Ctrl+L chat, Ctrl+J panel, Ctrl+B side bar.
 
-**What Play plays** (`player.ts`, `loop.ts`). A render is played only while it is still the
-session. After a mute, a solo, a fader move or an edit it is not, and Play plays the
-session as it is. The kernel renders a few bars at a time just ahead of the playhead
-(the plan renderer, with a pre-roll). The page plays them end to end on the audio
-clock, at the session's sample rate. The first stretch is four bars, so it comes
-quickly; the following ones are eight. When the session changes while this plays, the
-bars under the playhead are rendered again and take over at the same place in the
-song with a short crossfade. The same happens when a change arrives while a render is
-playing. A loop is the same thing over fixed bars: drag across the bar numbers in
-Arrange, press L, or double-click a section. Rendering (F5) stays the way to measure a
-mix and keep it as a revision.
+**What Play plays** (`player.ts`, `loop.ts`). The session and its edit scripts are the
+saved state. Audio is what they sound like, so it is computed for the bars that play and
+kept in memory. `POST /api/app/play/bars` renders the bars asked for, with a pre-roll,
+and answers with the bytes of a WAV and the frame of the song it starts on (the
+`x-start-frame` header). Nothing is written to the project, and nothing is computed
+while the song is stopped. The page plays the stretches end to end on the audio clock,
+at the session's sample rate. The first stretch is four bars, so it comes quickly; the
+following ones are eight. When the session changes while this plays, the bars under the
+playhead are computed again and take over at the same place in the song with a short
+crossfade. The stretches computed for the session as it is are kept until it changes,
+up to six minutes of audio, so moving the playhead back into them plays at once. A
+click on a clip while the song plays selects it and does not move the playhead. A loop
+is the same thing over fixed bars: drag across the bar numbers in Arrange, press L, or
+double-click a section.
 
-Three things make what is heard the render itself. Every stretch is scheduled on a
-whole frame of the audio clock, because a start between two samples makes the browser
-interpolate. Takes are fetched past the browser's cache: each is written to the same
-file, and the cache's check works on one-second timestamps. The page decides that a
-render is still the session by comparing values, not text, since the kernel writes a
-session's keys in different orders in different answers.
+A render (F5) is a bounce made on request: measured, and kept in the project's bounces
+folder as a revision. While the latest one is still the session, Play plays it; a change while it
+plays hands over to the session at the same place in the song. The master lane draws
+the latest render and says how many changes it is behind the session.
+
+Three things make what is heard the kernel's output itself. Every stretch is scheduled
+on a whole frame of the audio clock, because a start between two samples makes the
+browser interpolate. The bars are fetched past the browser's cache. The page compares
+sessions by value, not text, since the kernel writes a session's keys in different
+orders in different answers. The same comparison lets the player ignore a session that
+is announced twice for one change.
+
+**Undo and redo** (`daw/edit.rs`). `undo` takes the last entry out of the journal, marks
+its lines `-- undone:` and rebuilds the session by replay. The entry goes onto the
+journal's `undone` list. `redo` takes the last entry of that list, removes the mark from
+its lines, checks that they hash to what the entry recorded, and runs them on the
+session as it is. A kernel change (a snapshot) is redone by taking its snapshot as the
+session again. Anything new that is recorded empties the list.
+
+**The menu under the right button** (`menu.ts`, `views/arrange.ts`). One menu at a time,
+placed inside the window; Esc, a click elsewhere, a scroll or a resize closes it. Its
+items call the same methods as the keys, so each is one line of the by-hand script.
 
 **The assistants** (`assist.rs`, `views/assistant.ts`, `tools.ts`). The page keeps
 the conversation in chat-completions form. DeepSeek (`api.deepseek.com`) takes it

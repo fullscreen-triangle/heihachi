@@ -399,6 +399,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/app/edits/hand", post(edits_hand))
         .route("/api/app/edits/check", post(edits_check))
         .route("/api/app/edits/undo", post(edits_undo))
+        .route("/api/app/edits/redo", post(edits_redo))
         .route("/api/app/edits/replay", post(edits_replay))
         .route("/api/app/render", post(start_render))
         .route("/api/app/render/status", get(render_status))
@@ -444,6 +445,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/media/example/:slug", get(media_example))
         .route("/api/app/plan/check", post(check_plan))
         .route("/api/app/plan/render", post(render_plan))
+        .route("/api/app/play/bars", post(play_bars))
         .route("/media/plan/:slug/:file", get(media_plan))
         .route("/api/app/arrange", post(start_arrange))
         .route("/api/app/arrangement", get(get_arrangement))
@@ -993,7 +995,7 @@ async fn edits_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Response
     files.sort();
     let ran: std::collections::HashSet<&str> = j.entries.iter().map(|e| e.file.as_str()).collect();
     let unrun: Vec<&String> = files.iter().filter(|f| !ran.contains(f.as_str())).collect();
-    Json(serde_json::json!({ "entries": j.entries, "files": files, "not_run": unrun })).into_response()
+    Json(serde_json::json!({ "entries": j.entries, "files": files, "not_run": unrun, "redoable": j.undone.len() })).into_response()
 }
 
 async fn edits_undo(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -1014,7 +1016,29 @@ async fn edits_undo(State(app): State<Arc<App>>, headers: HeaderMap) -> Response
     broadcast(&app, serde_json::json!({ "kind": "session" }));
     broadcast(&app, serde_json::json!({ "kind": "edits", "file": entry.file }));
     broadcast(&app, serde_json::json!({ "kind": "file", "path": entry.file }));
-    Json(serde_json::json!({ "undone": entry, "session": p.session })).into_response()
+    Json(serde_json::json!({ "undone": entry, "session": p.session, "redoable": crate::daw::edit::redoable(&p.dir) })).into_response()
+}
+
+/// Run again the edit the last undo took back.
+async fn edits_redo(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let mut project = app.project.write().await;
+    let Some(p) = project.as_mut() else { return err(StatusCode::CONFLICT, "no project open") };
+    let (dir, session) = (p.dir.clone(), p.session.clone());
+    let r = tokio::task::spawn_blocking(move || crate::daw::edit::redo(&dir, &session)).await;
+    let (session, entry) = match r {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => return err(StatusCode::CONFLICT, e),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    p.session = session;
+    if let Err(e) = p.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    broadcast(&app, serde_json::json!({ "kind": "session" }));
+    broadcast(&app, serde_json::json!({ "kind": "edits", "file": entry.file }));
+    broadcast(&app, serde_json::json!({ "kind": "file", "path": entry.file }));
+    Json(serde_json::json!({ "redone": entry, "session": p.session, "redoable": crate::daw::edit::redoable(&p.dir) })).into_response()
 }
 
 /// Rebuild the session from the journal and compare it with the one open.
@@ -1782,6 +1806,55 @@ async fn render_plan(State(app): State<Arc<App>>, headers: HeaderMap, Json(body)
             broadcast(&app, serde_json::json!({ "kind": "profile" }));
             Json(report).into_response()
         }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PlayBars {
+    /// Bars of the song, 1-based, inclusive.
+    from: u32,
+    to: u32,
+    /// Seconds computed before the first bar, so that reverbs, delays and
+    /// compressors are already running when it begins.
+    #[serde(default)]
+    preroll: Option<f64>,
+}
+
+/// The bars the transport is about to play, from the session as it is.
+/// They are computed in memory and sent as they are: nothing is written to
+/// the project, because the session and its edit scripts are the state and
+/// this audio is only what they sound like now.
+async fn play_bars(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<PlayBars>) -> Response {
+    guard!(app, headers);
+    let session = match app.project.read().await.as_ref() {
+        Some(p) => p.session.clone(),
+        None => return err(StatusCode::CONFLICT, "no project open"),
+    };
+    if body.from < 1 || body.to < body.from {
+        return err(StatusCode::BAD_REQUEST, "bars count from 1, and the last is not before the first");
+    }
+    let preroll = body.preroll.unwrap_or(2.0).clamp(0.0, 30.0);
+    let out = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64), String> {
+        let rate = session.sample_rate as f64;
+        // the frames a plan's `range bars A-B` covers, so both cut the same
+        let (start, end) = crate::daw::plan::span(&["bars", &format!("{}-{}", body.from, body.to)], &session)?;
+        let (a, b) = ((start * rate) as u64, (end * rate) as u64);
+        let (audio, _) = render::render_range(&session, a, b, (preroll * rate) as u64)?;
+        Ok((render::wav_bytes(session.sample_rate, &audio)?, a))
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("playback panicked: {e}")));
+    match out {
+        Ok((bytes, start)) => (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("audio/wav")),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                (header::HeaderName::from_static("x-start-frame"), HeaderValue::from(start)),
+            ],
+            bytes,
+        )
+            .into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

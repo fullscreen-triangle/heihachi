@@ -12,22 +12,27 @@
  * on those lanes. The chat sees what you
  * point at, so "this" means it. Esc lets go.
  *
- * Looping: double-click a section (or press L) to loop it with the mix as it
- * is now; the loop is shaded on the ruler and re-renders after every change.
+ * Looping: double-click a section (or press L), or drag across the bar
+ * numbers, to loop those bars as the session sounds now; the loop is shaded
+ * on the ruler and a change is heard on its next round.
  *
  * Editing: drag a clip to move it (snapped to the beat; Shift: free; Ctrl:
  * copy), drag its edges to trim it; S splits the selected clip at the
- * playhead, Delete deletes it, Ctrl+C / Ctrl+V copy it and paste it at the
- * playhead, Ctrl+D repeats it after itself, Ctrl+Z takes back the last edit.
- * Drag across the reference lane to cut a sample from it. Each gesture is
- * one line of the edits/NNNN-by-hand.edit script, which the kernel runs: the
- * session never changes any other way.
+ * playhead, Delete deletes it, Ctrl+C / Ctrl+X / Ctrl+V copy, cut and paste
+ * it at the playhead, Ctrl+D repeats it after itself, Ctrl+Z takes back the
+ * last edit and Ctrl+Y (or Ctrl+Shift+Z) runs it again. A right-click on a
+ * clip, a lane, a track's name or the ruler opens a menu of the same (split
+ * and paste then happen where the mouse is). Drag across the reference lane
+ * to cut a sample from it. Each gesture is one line of the
+ * edits/NNNN-by-hand.edit script, which the kernel runs: the session never
+ * changes any other way, and nothing is rendered for it.
  */
 
 import { el, clear } from '../dom';
 import { freeId, insideWord, posWord, slugName, snapBeat } from '../editwords';
 import type { Clip, Section, Track } from '../api';
 import type { Looper } from '../loop';
+import { showMenu, type MenuEntry } from '../menu';
 import type { Player } from '../player';
 import type { AnchorRect } from '../ribbons';
 import type { Store } from '../store';
@@ -113,6 +118,7 @@ export class ArrangeTab implements Tab {
       button('Whole song', () => this.fit(), { cls: 'btn small' }),
       this.zoomLabel,
       button('Undo', () => void this.undo(), { cls: 'btn small', title: 'Take back the last edit (Ctrl+Z): its lines are kept in edits/, marked undone' }),
+      button('Redo', () => void this.redo(), { cls: 'btn small', title: 'Run again the edit Undo took back (Ctrl+Y or Ctrl+Shift+Z). A new edit after an undo ends what can be redone.' }),
       this.pointerChip,
       this.sampleBtn,
       ...(this.openPad
@@ -185,6 +191,8 @@ export class ArrangeTab implements Tab {
     });
     this.canvas.addEventListener('mouseleave', () => (this.tip.style.display = 'none'));
     this.canvas.addEventListener('mouseup', (e) => {
+      // only the left button clicks and drags; the right one opens the menu
+      if (e.button !== 0) return;
       const g = this.gesture;
       this.gesture = null;
       if (g) {
@@ -221,6 +229,11 @@ export class ArrangeTab implements Tab {
         return;
       }
       this.click(e);
+    });
+    this.canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      this.tip.style.display = 'none';
+      this.openMenu(e);
     });
     this.canvas.addEventListener('dblclick', (e) => {
       const t = this.left + e.offsetX / this.pxPerSec;
@@ -383,17 +396,114 @@ export class ArrangeTab implements Tab {
       return void this.player.previewTrack(hit.track.id, t, Math.min(this.store.songLength(), t + 60));
     }
     if (hit) {
-      this.store.setPointer({ entities: [hit.id], start: hit.start, end: hit.end, tracks: hit.track ? [hit.track.id] : [], label: hit.label });
-      this.sel = hit.track && hit.clip ? { track: hit.track.id, frame: hit.clip.start } : null;
-      // the thing pointed at is the thing selected: ribbons run from it, and the Shape tab draws it
-      this.store.select(hit.track ? `track:${hit.track.id}` : hit.id, 2);
-      this.player.seek(hit.start);
+      // while the song plays, selecting a clip leaves it playing where it is
+      this.pick(hit, !this.store.playing);
     } else {
       this.store.setPointer(null);
       this.sel = null;
       this.player.seek(t);
     }
     this.el.focus({ preventScroll: true });
+  }
+
+  /** Point at a clip or a section and select it; with `seek`, the playhead
+   * goes to its start. */
+  private pick(hit: Hit, seek: boolean) {
+    this.store.setPointer({ entities: [hit.id], start: hit.start, end: hit.end, tracks: hit.track ? [hit.track.id] : [], label: hit.label });
+    this.sel = hit.track && hit.clip ? { track: hit.track.id, frame: hit.clip.start } : null;
+    // the thing pointed at is the thing selected: ribbons run from it, and the Shape tab draws it
+    this.store.select(hit.track ? `track:${hit.track.id}` : hit.id, 2);
+    if (seek) this.player.seek(hit.start);
+  }
+
+  // ── the menu under the right button ─────────────────────────────────
+
+  /** The keys go on working after a menu: Ctrl+Z straight after a Delete. */
+  private refocus = () => this.el.focus({ preventScroll: true });
+
+  private historyItems(): MenuEntry[] {
+    return [
+      'sep',
+      { label: 'Undo', keys: 'Ctrl+Z', run: () => void this.undo() },
+      { label: 'Redo', keys: 'Ctrl+Y', run: () => void this.redo() },
+    ];
+  }
+
+  private trackItems(t: Track, remove: boolean): MenuEntry[] {
+    return [
+      { label: t.mute ? `Unmute ${t.name}` : `Mute ${t.name}`, run: () => this.patchStrip(t, 'mute') },
+      { label: t.solo ? `Unsolo ${t.name}` : `Solo ${t.name}`, run: () => this.patchStrip(t, 'solo') },
+      remove && { label: `Remove the track ${t.name}`, danger: true, run: () => void this.edit([`track ${t.id}: remove`], () => this.letGo(t.id)) },
+    ];
+  }
+
+  /** Stop pointing at a track that is gone. */
+  private letGo(track: string) {
+    if (this.sel?.track === track) this.sel = null;
+    if (this.store.pointer?.tracks?.includes(track)) this.store.setPointer(null);
+  }
+
+  /** What can be done with what is under the mouse. */
+  private openMenu(e: MouseEvent) {
+    const s = this.store.session;
+    if (!s || !this.pxPerSec) return;
+    const bf = this.barFrames;
+    const t = Math.max(0, this.left + e.offsetX / this.pxPerSec);
+    const raw = Math.round(t * s.sample_rate);
+    const snapped = this.snap(raw, e.shiftKey);
+    const hit = this.hitAt(e.offsetX, e.offsetY);
+    const row = e.offsetY >= TRACKS ? s.tracks[Math.floor((e.offsetY - TRACKS) / ROW)] : undefined;
+    const from = this.clipboard && s.tracks.find((x) => x.id === this.clipboard!.track);
+    const paste: MenuEntry = from
+      ? { label: `Paste ${from.name}'s clip at ${posWord(snapped, bf)}`, keys: 'Ctrl+V: at the playhead', run: () => this.pasteAt(snapped) }
+      : { label: 'Paste', keys: 'Ctrl+V', disabled: true, run: () => {} };
+    const looper = this.looper;
+    const loopItem = (a: number, b: number, label: string): MenuEntry => {
+      if (!looper) return null;
+      const [x, y] = looper.barsOf(a, b);
+      return { label: x === y ? `Loop bar ${x}` : `Loop bars ${x}–${y}`, keys: 'L', run: () => void looper.start({ from: x, to: y, label }) };
+    };
+    const stopLoop: MenuEntry = looper?.region ? { label: 'Stop the loop', keys: 'L', run: () => looper.stop() } : null;
+    const entries: MenuEntry[] = [];
+    if (hit?.kind === 'clip' && hit.track && hit.clip) {
+      const { track, clip } = hit;
+      // the menu acts on the clip under the mouse, so that clip is the selection
+      this.pick(hit, false);
+      const end = clip.start + clip.length;
+      // on the beat when the beat is inside the clip, else exactly where the mouse is
+      const cut = raw > clip.start && raw < end ? (snapped > clip.start && snapped < end ? snapped : raw) : null;
+      entries.push(
+        { title: hit.label },
+        { label: 'Copy', keys: 'Ctrl+C', run: () => this.copyClip(track, clip) },
+        { label: 'Cut', keys: 'Ctrl+X', run: () => this.cutClip(track, clip) },
+        paste,
+        { label: 'Duplicate after itself', keys: 'Ctrl+D', run: () => this.duplicateClip(track, clip) },
+        { label: cut === null ? 'Split here' : `Split at ${posWord(cut, bf)}`, keys: 'S: at the playhead', disabled: cut === null, run: () => cut !== null && this.splitClip(track, clip, cut) },
+        { label: 'Delete', keys: 'Del', danger: true, run: () => this.deleteClip(track, clip) },
+        'sep',
+        loopItem(hit.start, hit.end, hit.label),
+        stopLoop,
+        { label: `Hear ${track.name} alone from here`, keys: 'Alt+click', run: () => void this.player.previewTrack(track.id, t, Math.min(this.store.songLength(), t + 60)) },
+        'sep',
+        ...this.trackItems(track, false),
+      );
+    } else if (hit?.kind === 'section') {
+      this.pick(hit, false);
+      entries.push({ title: hit.label }, loopItem(hit.start, hit.end, hit.label), stopLoop, { label: 'Play from its start', run: () => void this.player.playAt(hit.start, 'render') });
+    } else if (row) {
+      entries.push({ title: row.name }, paste, 'sep', loopItem(t, t, `bar ${Math.floor(raw / bf + 1e-6) + 1}`), stopLoop, 'sep', ...this.trackItems(row, true));
+    } else if (e.offsetY < RULER) {
+      const bar = Math.floor(raw / bf + 1e-6) + 1;
+      const bs = this.store.barSeconds;
+      entries.push(
+        { title: `bar ${bar}` },
+        { label: 'Play from here', keys: 'double-click', run: () => void this.player.playAt(t, 'render') },
+        loopItem(t, t, `bar ${bar}`),
+        loopItem(t, (bar + 3) * bs, `bars ${bar}–${bar + 3}`),
+        stopLoop,
+      );
+    } else entries.push(stopLoop);
+    showMenu(e.clientX, e.clientY, [...entries, ...this.historyItems()], this.refocus);
   }
 
   /** The whole bars a drag across the ruler covers (1-based, inclusive):
@@ -454,7 +564,7 @@ export class ArrangeTab implements Tab {
     if (tags.length) this.tip.append(el('div', { class: 'tip-tags' }, tags.slice(0, 14).map((t) => el('span', { class: 'tag' }, [t]))));
     else if (ent) this.tip.append(el('div', { class: 'tip-tags' }, ent.words.slice(0, 10).map((t) => el('span', { class: 'tag dim' }, [t]))));
     if (ent?.deposits.length) this.tip.append(el('div', { class: 'small' }, [`you call it: ${ent.deposits.join(', ')}`]));
-    this.tip.append(el('div', { class: 'muted small' }, [hit.kind === 'section' ? 'click to point at it · double-click to loop it' : 'click to select · drag to move (Shift: free, Ctrl: copy) · drag an edge to trim · S split, Del delete, Ctrl+C/V · Alt+click to hear the track alone, Alt+drag to point at a span']));
+    this.tip.append(el('div', { class: 'muted small' }, [hit.kind === 'section' ? 'click to point at it · double-click to loop it' : 'click to select · right-click for the menu · drag to move (Shift: free, Ctrl: copy) · drag an edge to trim · S split, Del delete, Ctrl+C/X/V · Alt+click to hear the track alone, Alt+drag to point at a span']));
     this.tip.style.display = 'block';
     const vw = this.canvas.clientWidth;
     this.tip.style.left = `${Math.min(e.offsetX + 14, vw - 260)}px`;
@@ -553,10 +663,66 @@ export class ArrangeTab implements Tab {
       this.store.session = r.session;
       this.store.emit('session');
       const u = r.undone;
-      this.store.say(`undone: ${u.file.endsWith('.json') ? `${u.file} (a change the kernel made)` : `${u.file} lines ${u.from}–${u.to}`}`);
+      this.store.say(`undone: ${u.file.endsWith('.json') ? `${u.file} (a change the kernel made)` : `${u.file} lines ${u.from}–${u.to}`} · Ctrl+Y runs it again`);
     } catch (e) {
       this.store.say(`undo: ${(e as Error).message}`, 'error');
     }
+  }
+
+  /** Run again what the last undo took back. */
+  private async redo() {
+    try {
+      const r = await this.store.api.redoEdit();
+      this.store.session = r.session;
+      this.store.emit('session');
+      const u = r.redone;
+      this.store.say(`redone: ${u.file.endsWith('.json') ? `${u.file} (a change the kernel made)` : `${u.file} lines ${u.from}–${u.to}`}`);
+    } catch (e) {
+      this.store.say(`redo: ${(e as Error).message}`, 'error');
+    }
+  }
+
+  // ── what the keys and the menu do to a clip ─────────────────────────
+
+  private clipWord(track: Track, clip: Clip): string {
+    return `clip ${track.id} at ${insideWord(clip.start, clip.start + clip.length, this.barFrames)}`;
+  }
+
+  private copyClip(track: Track, clip: Clip) {
+    this.clipboard = { track: track.id, clip: { ...clip } };
+    this.store.say(`copied ${track.name}'s clip: Ctrl+V pastes it on ${track.name} at the playhead, a right-click pastes it where the mouse is`);
+  }
+
+  private deleteClip(track: Track, clip: Clip) {
+    void this.edit([`${this.clipWord(track, clip)}: delete`], () => {
+      this.sel = null;
+      this.store.setPointer(null);
+    });
+  }
+
+  private cutClip(track: Track, clip: Clip) {
+    this.copyClip(track, clip);
+    this.deleteClip(track, clip);
+  }
+
+  /** Put the copied clip on its own track at a frame of the song. */
+  private pasteAt(frame: number) {
+    const cb = this.clipboard;
+    if (!cb) return;
+    if (!this.store.session?.tracks.some((t) => t.id === cb.track)) {
+      this.store.say('paste: the track the copied clip was on is gone', 'error');
+      return;
+    }
+    void this.edit([`clips ${cb.track}: add source frame ${cb.clip.source} length ${cb.clip.length} frames at ${posWord(frame, this.barFrames)}`], () => this.select(cb.track, frame));
+  }
+
+  private duplicateClip(track: Track, clip: Clip) {
+    const to = clip.start + clip.length;
+    void this.edit([`${this.clipWord(track, clip)}: copy to ${posWord(to, this.barFrames)}`], () => this.select(track.id, to));
+  }
+
+  private splitClip(track: Track, clip: Clip, frame: number) {
+    void this.edit([`${this.clipWord(track, clip)}: split at ${posWord(frame, this.barFrames)}`], () => this.select(track.id, frame));
   }
 
   /** Which edge of a clip the mouse is on, within 6 px. */
@@ -634,47 +800,46 @@ export class ArrangeTab implements Tab {
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (ctrl && k === 'z') {
-      void this.undo();
+      void (e.shiftKey ? this.redo() : this.undo());
+      return true;
+    }
+    if (ctrl && k === 'y') {
+      void this.redo();
       return true;
     }
     const s = this.store.session;
     if (!s) return false;
-    const bf = this.barFrames;
     const playhead = Math.round(this.store.playhead * s.sample_rate);
     if (ctrl && k === 'v' && this.clipboard) {
-      const { track, clip } = this.clipboard;
-      const at = this.snap(playhead, e.shiftKey);
-      void this.edit([`clips ${track}: add source frame ${clip.source} length ${clip.length} frames at ${posWord(at, bf)}`], () => this.select(track, at));
+      this.pasteAt(this.snap(playhead, e.shiftKey));
       return true;
     }
     const sel = this.selected();
     if (!sel) return false;
     const { track, clip } = sel;
-    const at = `clip ${track.id} at ${insideWord(clip.start, clip.start + clip.length, bf)}`;
     if (ctrl && k === 'c') {
-      this.clipboard = { track: track.id, clip: { ...clip } };
-      this.store.say(`copied ${track.name}'s clip: Ctrl+V pastes it on ${track.name} at the playhead`);
+      this.copyClip(track, clip);
+      return true;
+    }
+    if (ctrl && k === 'x') {
+      this.cutClip(track, clip);
       return true;
     }
     if (ctrl && k === 'd') {
-      const to = clip.start + clip.length;
-      void this.edit([`${at}: copy to ${posWord(to, bf)}`], () => this.select(track.id, to));
+      this.duplicateClip(track, clip);
       return true;
     }
     if (ctrl) return false;
     if (k === 'delete' || k === 'backspace') {
-      void this.edit([`${at}: delete`], () => {
-        this.sel = null;
-        this.store.setPointer(null);
-      });
+      this.deleteClip(track, clip);
       return true;
     }
     if (k === 's') {
       if (playhead <= clip.start || playhead >= clip.start + clip.length) {
-        this.store.say('split: put the playhead inside the selected clip (click the ruler)', 'error');
+        this.store.say('split: put the playhead inside the selected clip (click the ruler), or right-click the clip where it should be cut', 'error');
         return true;
       }
-      void this.edit([`${at}: split at ${posWord(playhead, bf)}`], () => this.select(track.id, playhead));
+      this.splitClip(track, clip, playhead);
       return true;
     }
     return false;
@@ -752,17 +917,20 @@ export class ArrangeTab implements Tab {
       so.addEventListener('click', () => this.patchStrip(t, 'solo'));
       const first = t.bus !== bus;
       bus = t.bus;
-      this.heads.append(
-        el('div', { class: `arr-head${first ? ' bus-first' : ''}`, style: `height:${ROW}px;border-left-color:${t.colour}`, title: t.file, 'data-ent': `track:${t.id}` }, [
-          el('div', { class: 'arr-name' }, [t.name]),
-          el('div', { class: 'arr-meta' }, [
-            el('span', { class: 'muted' }, [`${t.bus} · ${t.clips?.length ?? 1} clip${t.clips?.length === 1 ? '' : 's'} · ${t.gain_db >= 0 ? '+' : ''}${t.gain_db.toFixed(1)} dB`]),
-            el('span', { class: 'grow' }),
-            m,
-            so,
-          ]),
+      const head = el('div', { class: `arr-head${first ? ' bus-first' : ''}`, style: `height:${ROW}px;border-left-color:${t.colour}`, title: t.file, 'data-ent': `track:${t.id}` }, [
+        el('div', { class: 'arr-name' }, [t.name]),
+        el('div', { class: 'arr-meta' }, [
+          el('span', { class: 'muted' }, [`${t.bus} · ${t.clips?.length ?? 1} clip${t.clips?.length === 1 ? '' : 's'} · ${t.gain_db >= 0 ? '+' : ''}${t.gain_db.toFixed(1)} dB`]),
+          el('span', { class: 'grow' }),
+          m,
+          so,
         ]),
-      );
+      ]);
+      head.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        showMenu(e.clientX, e.clientY, [{ title: t.name }, ...this.trackItems(t, true), ...this.historyItems()], this.refocus);
+      });
+      this.heads.append(head);
     }
     if (!this.pxPerSec) this.fit();
     else this.draw();
@@ -774,10 +942,10 @@ export class ArrangeTab implements Tab {
     const u = rev ? this.store.unheard(rev) : null;
     const changes = Array.isArray(u) ? u : [];
     const note = !rev
-      ? el('div', { class: 'muted small' }, ['not rendered yet: F5'])
+      ? el('div', { class: 'muted small' }, ['no bounce yet (F5 makes one)'])
       : changes.length
-        ? el('div', { class: 'small warn', title: `Since the render ${rev}:\n· ${changes.slice(0, 30).join('\n· ')}${changes.length > 30 ? '\n…' : ''}\n\nPlay and Loop play the session as it is, so they have these. This lane still draws ${rev}.` }, [
-            `${rev} · ${changes.length} change${changes.length === 1 ? '' : 's'} since: Play hears them, F5 renders`,
+        ? el('div', { class: 'muted small', title: `This lane draws ${rev}, a bounce made on request. The session is the state and Play plays it; nothing needs rendering to go on working. Since ${rev}:\n· ${changes.slice(0, 30).join('\n· ')}${changes.length > 30 ? '\n…' : ''}\n\nF5 makes a new bounce when you want one measured.` }, [
+            `${rev} · ${changes.length} change${changes.length === 1 ? '' : 's'} behind the session`,
           ])
         : el('div', { class: 'muted small' }, [u === 'untracked' ? `${rev} · made before renders kept their mix` : rev]);
     return el('div', { class: `arr-head lane master${changes.length ? ' stale' : ''}`, style: `height:${LANE}px`, 'data-ent': 'master' }, [
@@ -1005,7 +1173,7 @@ export class ArrangeTab implements Tab {
       g.lineTo(b - 0.5, h);
       g.stroke();
       g.fillStyle = '#bff3ee';
-      g.fillText(`⟳ ${this.looper?.updating ? 'rendering…' : 'loop'}`, a + 4, 15);
+      g.fillText(`⟳ ${this.looper?.updating ? 'loop · catching up…' : 'loop'}`, a + 4, 15);
     }
 
     this.overview(g, this.ref, TOP, w, 'reference · short-term LUFS', '#6f6448', '#e2b53e');

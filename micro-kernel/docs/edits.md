@@ -13,7 +13,16 @@ line ran, then records the run in `edits/journal.json`. The session as it was be
 first edit is kept in `edits/base.json`. Running the journal again from that base
 rebuilds the session byte for byte (`POST /api/app/edits/replay` checks this). Undo
 (Ctrl+Z in the arrangement) takes back the last run. Its lines stay in the script,
-marked `-- undone:`, and the session is rebuilt by replay.
+marked `-- undone:`, and the session is rebuilt by replay. Redo (Ctrl+Y or
+Ctrl+Shift+Z) runs again what the last undo took back: the mark is removed and the
+lines run on the session as it is. Several undos are redone in the reverse order. A
+new edit after an undo ends what can be redone, and the undone lines stay in the
+script as comments.
+
+The scripts are the saved state. Audio is what they sound like: the studio computes
+it for the bars that play and keeps it in memory. No audio file is written when a clip
+is selected, moved or deleted, or when the song or a loop plays. A render (F5) is a
+bounce made on request, measured and kept in the project's bounces folder.
 
 The kernel also changes the session as a whole when it imports stems, arranges the
 song, prints a take or sets the reference. Each such change is kept in the journal
@@ -110,14 +119,24 @@ plays the sample. Its bus is `samples` (made when missing) unless another is giv
 ## In the studio
 
 - **Arrangement**:
-  - drag across the bar numbers to loop those bars, with the mix as it is (**L** stops it);
+  - drag across the bar numbers to loop those bars, with the session as it is (**L** stops it);
+  - a right-click opens a menu for what is under the mouse. On a clip: copy, cut,
+    paste, duplicate, split, delete, loop its bars, hear its track alone, mute or solo
+    its track. On an empty part of a lane: paste there. On a track's name: mute, solo,
+    remove the track. On the bar numbers: play or loop from there. Every menu ends with
+    Undo and Redo;
   - **M** and **S** on a track write `mute` and `solo` lines, and are heard at once
     while the song or a loop plays;
   - drag a clip to move it (snapped to the beat, Shift: free, Ctrl: copy);
   - drag its edges to trim it;
-  - **S** splits the selected clip at the playhead, **Delete** deletes it;
-  - **Ctrl+C / Ctrl+V** copy it and paste it at the playhead on the same track;
-  - **Ctrl+D** repeats it after itself, **Ctrl+Z** undoes the last edit;
+  - **S** splits the selected clip at the playhead, **Delete** deletes it. The menu's
+    Split cuts where the mouse is, on the beat when the beat is inside the clip;
+  - **Ctrl+C / Ctrl+X / Ctrl+V** copy or cut it and paste it at the playhead on the
+    same track. The menu's Paste puts it where the mouse is;
+  - **Ctrl+D** repeats it after itself;
+  - **Ctrl+Z** undoes the last edit, **Ctrl+Y** (or **Ctrl+Shift+Z**) redoes it. Undo
+    and Redo are also buttons above the lanes;
+  - a click on a clip while the song plays selects it and leaves the song playing;
   - drag across the reference lane, then **Make sample**, to cut that span into a
     sample on a new track.
 - **Examples**:

@@ -1,23 +1,28 @@
 /**
- * Hearing the mix as it is now, without a render of the whole song.
+ * Playing the session.
  *
- * A render is the measured record of a revision, and the transport plays it
- * while it is still the session. After a mute, a solo, a fader move or an
- * edit it is not, and what plays must be the session. Two ways, one engine:
+ * The session and its edit scripts are the state. Audio is only what they
+ * sound like, so it is computed when something plays, for the bars that
+ * play, held in memory, and never written to the project. Selecting,
+ * moving or deleting a clip computes nothing unless something is playing.
+ * (A render, F5, is different: a bounce you ask for, kept and measured.)
  *
- * - a **loop**: a few bars, rendered by the kernel's plan renderer (with a
- *   pre-roll so reverbs are running), looped sample-exactly on the audio
- *   clock, and rendered again whenever the session changes;
- * - a **run**: the song from a moment on, rendered a few bars at a time just
- *   ahead of the playhead, each stretch starting on the sample the one
- *   before ends. When the session changes, the bars under the playhead are
- *   rendered again and take over where the song is.
+ * Two ways, one engine:
  *
- * Either way a new take is swapped in at the same point of the song with a
- * short crossfade, so a mute lands within about a second and nothing
- * restarts.
+ * - a **loop**: a few bars (with a pre-roll so reverbs are running), looped
+ *   sample-exactly on the audio clock;
+ * - a **run**: the song from a moment on, a few bars at a time just ahead
+ *   of the playhead, each stretch starting on the sample the one before
+ *   ends.
+ *
+ * When the session changes while it plays, the bars under the playhead are
+ * computed again and take over at the same point of the song with a short
+ * crossfade, so a mute lands within about a second and nothing restarts.
+ * Bars already computed for the session as it is are kept until it changes,
+ * so moving the playhead back into them plays at once.
  */
 
+import { same } from './mixdiff';
 import type { Player } from './player';
 import type { Store } from './store';
 
@@ -45,6 +50,8 @@ interface Piece {
 const FIRST_BARS = 4;
 const NEXT_BARS = 8;
 const FADE = 0.025;
+/** How much computed audio is kept for the session as it is, in seconds. */
+const KEEP_SECONDS = 360;
 
 export class Looper {
   region: LoopRegion | null = null;
@@ -73,10 +80,26 @@ export class Looper {
   private want = 0;
   private feeding = false;
   private first = FIRST_BARS;
+  /** Stretches computed for the session as it is now, oldest first. A
+   * change of the session empties it. */
+  private kept: { buf: AudioBuffer; start: number }[] = [];
+  /** The same for loops, by their bars. */
+  private keptLoops = new Map<string, AudioBuffer>();
+  /** The session the last change was heard from, and how many there were. */
+  private heard: Store['session'] = null;
+  private mix = 0;
 
   constructor(private store: Store, private player: Player) {
+    this.heard = store.session;
     // any change to the mix: hear it on the next take
     store.on('session', () => {
+      // the session is announced more than once per change (by the control
+      // that made it, then by the kernel): only a change of what it holds counts
+      if (this.heard && store.session && same(this.heard, store.session)) return;
+      this.heard = store.session;
+      this.mix += 1;
+      this.kept = [];
+      this.keptLoops.clear();
       if (this.region) {
         clearTimeout(this.timer);
         this.timer = window.setTimeout(() => void this.take(), 250);
@@ -139,24 +162,24 @@ export class Looper {
     return this.ctx;
   }
 
-  /** Render bars `from`..`to` (1-based, inclusive) with the session as it
-   * is. With the audio, the frame of the song it starts on. */
-  private async bars(name: string, from: number, to: number): Promise<{ buf: AudioBuffer; start: number }> {
+  /** Bars `from`..`to` (1-based, inclusive) as the session sounds now, from
+   * the kernel's memory to this one: no file is written. With the audio,
+   * the frame of the song it starts on. */
+  private async bars(from: number, to: number): Promise<{ buf: AudioBuffer; start: number }> {
     const ctx = await this.context();
-    const src = `plan ${name}\nrange bars ${from}-${to}\npreroll 2s\npass ${name}\n  play loop\n`;
-    const report = await this.store.api.renderPlan(src);
-    const pass = report.passes[0];
-    if (!pass) throw new Error('nothing rendered');
-    // never from the browser's cache: every take is written to the same file, and the
-    // cache's check works on one-second timestamps, so a take written within a
-    // second of the last would come back as the last
-    const res = await fetch(this.store.api.media(pass.url), { cache: 'no-store' });
-    if (!res.ok) throw new Error(`its audio: ${res.status}`);
-    const buf = await ctx.decodeAudioData(await res.arrayBuffer());
-    // the kernel cuts at whole frames of the session, rounding down
+    const got = await this.store.api.playBars(from, to);
+    const buf = await ctx.decodeAudioData(got.bytes);
+    // the kernel cuts at whole frames of the session
     const rate = this.store.session?.sample_rate ?? ctx.sampleRate;
-    const start = ctx.sampleRate === rate ? Math.trunc(pass.start * rate) : Math.round(pass.start * ctx.sampleRate);
+    const start = ctx.sampleRate === rate ? got.start : Math.round((got.start / rate) * ctx.sampleRate);
     return { buf, start };
+  }
+
+  /** Keep a stretch for as long as the session stays as it is. */
+  private keep(got: { buf: AudioBuffer; start: number }) {
+    this.kept.push(got);
+    let total = this.kept.reduce((n, k) => n + k.buf.duration, 0);
+    while (total > KEEP_SECONDS && this.kept.length > 1) total -= this.kept.shift()!.buf.duration;
   }
 
   // ── a loop ──────────────────────────────────────────────────────────
@@ -186,10 +209,20 @@ export class Looper {
       this.pending = true;
       return;
     }
+    const key = `${region.from}-${region.to}`;
+    const have = this.keptLoops.get(key);
+    if (have) {
+      await this.context();
+      if (this.region === region) this.swap(have);
+      return;
+    }
     this.updating = true;
     this.changed();
     try {
-      const { buf } = await this.bars('loop', region.from, region.to);
+      // kept only if the session is still the one these bars were computed from
+      const mix = this.mix;
+      const { buf } = await this.bars(region.from, region.to);
+      if (this.mix === mix) this.keptLoops.set(key, buf);
       if (this.region !== region) return; // stopped or moved meanwhile
       this.swap(buf);
     } catch (e) {
@@ -322,13 +355,31 @@ export class Looper {
           else await new Promise((r) => setTimeout(r, 120));
           continue;
         }
+        // already computed for the session as it is: play it, compute nothing
+        const rate = ctx.sampleRate;
+        const have = fresh
+          ? this.kept.find((k) => {
+              const pos = Math.round(this.positionAt(ctx.currentTime + 0.03) * rate);
+              return pos >= k.start && pos < k.start + k.buf.length - rate;
+            })
+          : this.kept.find((k) => k.start === Math.round(last.to * rate));
+        if (have) {
+          if (this.place(have.buf, have.start, gen, fresh)) continue;
+          if (!fresh) {
+            await new Promise((r) => setTimeout(r, 120));
+            continue;
+          }
+          // the song is nearly past it: compute from where the song is
+        }
         if (fresh) {
           this.updating = true;
           this.changed();
         }
         let got: { buf: AudioBuffer; start: number };
         try {
-          got = await this.bars('live', bar + 1, bar + n);
+          const mix = this.mix;
+          got = await this.bars(bar + 1, bar + n);
+          if (this.mix === mix) this.keep(got);
         } catch (e) {
           this.store.say(`playback: ${(e as Error).message}`, 'error');
           this.stop();
@@ -338,7 +389,7 @@ export class Looper {
             this.updating = false;
             this.changed();
           }
-          // a loop asked for while these bars were rendering
+          // a loop asked for while these bars were being computed
           if (this.pending && this.region) {
             this.pending = false;
             void this.take();
@@ -347,7 +398,7 @@ export class Looper {
         if (!this.running) break;
         if (this.gen !== gen) continue; // the session changed meanwhile: these bars again
         if (!this.place(got.buf, got.start, gen, fresh) && fresh) {
-          // the render took longer than the bars last: a longer stretch next time
+          // computing took longer than the bars last: a longer stretch next time
           this.first = Math.min(32, this.first * 2);
         }
       }

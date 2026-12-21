@@ -365,9 +365,9 @@ async function main() {
   const loopBtn = button('', toggleLoop, {
     cls: 'icon-btn tb',
     icon: 'loop',
-    title: 'Loop (L): what you point at, else the section under the playhead, else four bars from it. Or drag across the bar numbers in Arrange to loop those bars. The loop plays the mix as it is now: a mute, solo or fader move is heard on its next round. Double-click a section to loop it.',
+    title: 'Loop (L): what you point at, else the section under the playhead, else four bars from it. Or drag across the bar numbers in Arrange to loop those bars. The loop plays the session as it is now: a mute, solo or fader move is heard on its next round. Double-click a section to loop it.',
   });
-  // a loop playing: its bars, and whether a new take is rendering
+  // a loop playing: its bars, and whether it is catching up with a change
   const loopChip = el('span', { class: 'tb-plan' });
   looper.onChange(() => {
     clear(loopChip);
@@ -376,44 +376,23 @@ async function main() {
     if (!r) {
       if (looper.running) {
         loopChip.append(
-          el('span', { class: `chip plan${looper.updating ? ' busy' : ''}`, title: 'Playing the session as it is now, a few bars at a time: a mute, a solo, a fader move or an edit is heard within about a second. Render (F5) measures the mix and keeps it as a revision.' }, [
-            `▶ the mix as it is${looper.updating ? ' · rendering…' : ''}`,
+          el('span', { class: `chip plan${looper.updating ? ' busy' : ''}`, title: 'Playing the session as it is now. The bars that play are computed in memory and nothing is written to the project: a mute, a solo, a fader move or an edit is heard within about a second. F5 makes a bounce, measured and kept, when you want one.' }, [
+            `▶ the session${looper.updating ? ' · catching up…' : ''}`,
           ]),
         );
       }
-      drawUnheard();
       return;
     }
     const x = el('button', { class: 'chip-x', title: 'Stop the loop (L)' }, ['■']);
     x.addEventListener('click', () => looper.stop());
     const bars = r.from === r.to ? `bar ${r.from}` : `bars ${r.from}–${r.to}`;
     loopChip.append(
-      el('span', { class: `chip plan${looper.updating ? ' busy' : ''}`, title: 'The loop hears the mix as it is now: change a mute, solo or fader and the next take has it.' }, [
-        `⟳ ${/^bars? \d/.test(r.label) ? '' : `${r.label} · `}${bars}${looper.updating ? ' · rendering…' : ''}`,
+      el('span', { class: `chip plan${looper.updating ? ' busy' : ''}`, title: 'The loop plays the session as it is now: change a mute, solo or fader and the next round has it. Nothing is written to the project.' }, [
+        `⟳ ${/^bars? \d/.test(r.label) ? '' : `${r.label} · `}${bars}${looper.updating ? ' · catching up…' : ''}`,
         x,
       ]),
     );
-    drawUnheard();
   });
-  // what the render playing did not hear: a change since it was made
-  const unheardChip = el('span', { class: 'tb-unheard' });
-  const drawUnheard = () => {
-    clear(unheardChip);
-    if (looper.playing || player.source !== 'render') return;
-    const rev = player.revision ?? store.latest()?.revision;
-    if (!rev) return;
-    const u = store.unheard(rev);
-    if (!Array.isArray(u) || !u.length) return;
-    const b = el('button', {
-      class: 'chip warn',
-      title: `Since the render ${rev}:\n· ${u.slice(0, 30).join('\n· ')}${u.length > 30 ? `\n… and ${u.length - 30} more` : ''}\n\nPlay and Loop hear them: they play the session as it is. Click to render (F5), which measures the mix and keeps it as a revision.`,
-    }, [`${u.length} change${u.length === 1 ? '' : 's'} since ${rev}`]);
-    b.addEventListener('click', () => void doRender());
-    unheardChip.append(b);
-  };
-  store.on('session', drawUnheard);
-  store.on('renders', drawUnheard);
-  player.onChange(drawUnheard);
   // a plan playing: its name, the pass and the loop
   const planChip = el('span', { class: 'tb-plan' });
   plans.onChange(() => {
@@ -465,7 +444,6 @@ async function main() {
     planChip,
     loopChip,
     abBtn,
-    unheardChip,
     el('span', { class: 'sep' }),
     keep,
     renderBtn,

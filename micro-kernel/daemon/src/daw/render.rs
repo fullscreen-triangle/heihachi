@@ -838,6 +838,21 @@ pub fn write_wav(path: &Path, rate: u32, samples: &[f32]) -> Result<(), String> 
     w.finalize().map_err(|e| e.to_string())
 }
 
+/// Interleaved stereo as the bytes of a WAV file (32-bit float), in memory.
+pub fn wav_bytes(rate: u32, samples: &[f32]) -> Result<Vec<u8>, String> {
+    let mut bytes = std::io::Cursor::new(Vec::with_capacity(samples.len() * 4 + 128));
+    {
+        let spec = hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let mut w = hound::WavWriter::new(&mut bytes, spec).map_err(|e| e.to_string())?;
+        for c in samples.chunks(2) {
+            w.write_sample(c[0]).map_err(|e| e.to_string())?;
+            w.write_sample(*c.get(1).unwrap_or(&c[0])).map_err(|e| e.to_string())?;
+        }
+        w.finalize().map_err(|e| e.to_string())?;
+    }
+    Ok(bytes.into_inner())
+}
+
 pub fn render(
     session: &Session,
     out: &Path,

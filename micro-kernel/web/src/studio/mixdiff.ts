@@ -13,7 +13,7 @@ const db = (x: number) => `${x > 0 ? '+' : ''}${x.toFixed(1)} dB`;
 /** The same value, whatever order its keys are written in. The kernel writes
  * a session's keys in one order in a render's copy and in another in the
  * answer to an edit, so comparing the text would call every clip changed. */
-function same(a: unknown, b: unknown): boolean {
+export function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (Array.isArray(a) !== Array.isArray(b)) return false;

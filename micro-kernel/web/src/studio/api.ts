@@ -573,6 +573,30 @@ export class Api {
   checkEdit = (source: string) => this.post<CheckResult & { summary: string[]; samples: [string, number][] }>('/api/app/edits/check', { source });
   edits = () => this.get<{ entries: JournalEntry[]; files: string[]; not_run: string[] }>('/api/app/edits');
   undoEdit = () => this.post<{ undone: JournalEntry; session: Session }>('/api/app/edits/undo', {});
+  redoEdit = () => this.post<{ redone: JournalEntry; session: Session }>('/api/app/edits/redo', {});
+  /**
+   * Bars `from`..`to` of the song (1-based, inclusive) as the session sounds
+   * now: the bytes of a WAV, and the frame of the song it starts on. The
+   * kernel computes them in memory and keeps nothing.
+   */
+  async playBars(from: number, to: number): Promise<{ bytes: ArrayBuffer; start: number }> {
+    const res = await fetch('/api/app/play/bars', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to, preroll: 2 }),
+    });
+    if (!res.ok) {
+      let message = res.statusText;
+      try {
+        message = (await res.json()).error ?? message;
+      } catch {
+        /* not JSON */
+      }
+      throw new ApiError(res.status, message);
+    }
+    return { bytes: await res.arrayBuffer(), start: Number(res.headers.get('x-start-frame') ?? 0) };
+  }
   replayEdits = () => this.post<{ reproduced: boolean; entries?: number; differs_at?: number | null; error?: string }>('/api/app/edits/replay', {});
   render = (keep: 'master' | 'buses' | 'all') => this.post<{ revision: string }>('/api/app/render', { keep });
   renders = () => this.get<RenderReport[]>('/api/app/renders');

@@ -939,6 +939,17 @@ pub fn write_wav(path: &Path, audio: &[f32], rate: u32) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// Whether the file at `path` already holds exactly this audio, as
+/// `write_wav` writes it.
+fn holds(path: &Path, audio: &[f32], rate: u32) -> bool {
+    let Ok(mut r) = hound::WavReader::open(path) else { return false };
+    let s = r.spec();
+    if s.channels != 2 || s.sample_rate != rate || s.bits_per_sample != 32 || s.sample_format != hound::SampleFormat::Float || r.len() as usize != audio.len() {
+        return false;
+    }
+    r.samples::<f32>().zip(audio).all(|(a, b)| a.map(|a| a.to_bits() == b.to_bits()).unwrap_or(false))
+}
+
 // ── running ────────────────────────────────────────────────────────────
 
 /// What a run did, line by line, for the person reading it.
@@ -1594,12 +1605,18 @@ pub fn check(source: &str, session: &Session, dir: &Path) -> CheckResult {
     dry_run(source, session, dir).1
 }
 
-/// Run a script: the new session, with its samples written to disk.
+/// Run a script: the new session, with its samples written to disk. A
+/// sample whose file already holds the same audio is left alone, so an
+/// undo, a redo or a replay rewrites no file that has not changed.
 pub fn apply(source: &str, session: &Session, dir: &Path) -> Result<Outcome, CheckResult> {
     let (out, res) = dry_run(source, session, dir);
     let Some((outcome, samples)) = out else { return Err(res) };
     for (name, audio) in &samples {
-        if let Err(e) = write_wav(&sample_path(dir, name), audio, session.sample_rate) {
+        let path = sample_path(dir, name);
+        if holds(&path, audio, session.sample_rate) {
+            continue;
+        }
+        if let Err(e) = write_wav(&path, audio, session.sample_rate) {
             return Err(CheckResult { accepted: false, diagnostics: vec![Diagnostic::error("rule:edit-write", format!("writing sample {name}: {e}"), "check the disk", 1)], declarations: Vec::new() });
         }
     }
@@ -1629,6 +1646,10 @@ pub struct Journal {
     /// SHA-256 of `edits/base.json`.
     pub base: String,
     pub entries: Vec<Entry>,
+    /// The entries `undo` took back, the latest last: what `redo` runs
+    /// again. Anything new that is recorded empties it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undone: Vec<Entry>,
 }
 
 pub fn edits_dir(dir: &Path) -> PathBuf {
@@ -1731,6 +1752,7 @@ fn push_snapshot(dir: &Path, session: &Session, j: &mut Journal, title: &str, by
     std::fs::write(dir.join(&file), &bytes).map_err(|e| e.to_string())?;
     let h = sha(&bytes);
     j.entries.push(Entry { file, from: 0, to: 0, sha: h.clone(), by: by.to_string(), at: now(), after: h });
+    j.undone.clear();
     Ok(())
 }
 
@@ -1765,6 +1787,11 @@ fn catch_up(dir: &Path, session: &Session) -> Result<(), String> {
 /// Run lines `from..=to` of the script at `file` (relative to the project)
 /// and record them. The script must already be on disk.
 pub fn run_recorded(dir: &Path, session: &Session, file: &str, from: usize, to: usize, by: &str) -> Result<Outcome, CheckResult> {
+    record_run(dir, session, file, from, to, by, false)
+}
+
+/// `run_recorded`; a redo keeps what is still to be redone.
+fn record_run(dir: &Path, session: &Session, file: &str, from: usize, to: usize, by: &str, redo: bool) -> Result<Outcome, CheckResult> {
     let text = std::fs::read_to_string(dir.join(file)).map_err(|e| one_error(format!("{file}: {e}")))?;
     // run only those lines, keeping their numbers for diagnostics
     let body: String = text.lines().enumerate().map(|(i, l)| if i + 1 >= from && i + 1 <= to { l } else { "" }).collect::<Vec<_>>().join("\n");
@@ -1776,6 +1803,9 @@ pub fn run_recorded(dir: &Path, session: &Session, file: &str, from: usize, to: 
         push_snapshot(dir, session, &mut j, "changed outside the scripts", "outside").map_err(one_error)?;
     }
     let out = apply(&body, session, dir)?;
+    if !redo {
+        j.undone.clear();
+    }
     j.entries.push(Entry {
         file: file.replace('\\', "/"),
         from,
@@ -1948,10 +1978,12 @@ pub fn replay(dir: &Path, write_samples: bool) -> Result<(Session, Vec<bool>), S
 }
 
 /// Take back the last recorded edit: its lines are commented out in the
-/// script, the entry leaves the journal, and the session is rebuilt.
+/// script, the entry leaves the journal, and the session is rebuilt. The
+/// entry is kept aside for `redo`.
 pub fn undo(dir: &Path) -> Result<(Session, Entry), String> {
     let mut j = load_journal(dir);
     let last = j.entries.pop().ok_or("nothing to undo")?;
+    j.undone.push(last.clone());
     let path = dir.join(&last.file);
     if last.file.ends_with(".json") {
         // a kernel change: the snapshot stays on disk, out of the journal
@@ -1963,12 +1995,66 @@ pub fn undo(dir: &Path) -> Result<(Session, Entry), String> {
     let out: Vec<String> = text
         .lines()
         .enumerate()
-        .map(|(i, l)| if i + 1 >= last.from && i + 1 <= last.to && !l.trim().is_empty() && !l.trim_start().starts_with("--") { format!("-- undone: {l}") } else { l.to_string() })
+        .map(|(i, l)| if i + 1 >= last.from && i + 1 <= last.to && !l.trim().is_empty() && !l.trim_start().starts_with("--") { format!("{UNDONE}{l}") } else { l.to_string() })
         .collect();
     std::fs::write(&path, out.join("\n") + "\n").map_err(|e| e.to_string())?;
     save_journal(dir, &j)?;
     let (s, _) = replay(dir, true)?;
     Ok((s, last))
+}
+
+const UNDONE: &str = "-- undone: ";
+
+/// How many edits `redo` can run again.
+pub fn redoable(dir: &Path) -> usize {
+    load_journal(dir).undone.len()
+}
+
+/// Run again the edit `undo` took back last: its lines are written back as
+/// they ran, and they run on the session as it is. Only what was undone
+/// since the last new edit can be redone, in the reverse order.
+pub fn redo(dir: &Path, session: &Session) -> Result<(Session, Entry), String> {
+    let mut j = load_journal(dir);
+    let e = j.undone.last().cloned().ok_or("nothing to redo")?;
+    if journal_end(&j) != sha(&session_bytes(session)) {
+        return Err("the session changed since the undo, so there is nothing to redo".into());
+    }
+    let path = dir.join(&e.file);
+    if e.file.ends_with(".json") {
+        // a kernel change: its snapshot is the session again
+        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", e.file))?;
+        if sha(&bytes) != e.sha {
+            return Err(format!("{} changed since it was undone", e.file));
+        }
+        let s: Session = serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", e.file))?;
+        j.undone.pop();
+        j.entries.push(e.clone());
+        save_journal(dir, &j)?;
+        return Ok((s, e));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", e.file))?;
+    let back: Vec<&str> = text.lines().enumerate().map(|(i, l)| if i + 1 >= e.from && i + 1 <= e.to { l.strip_prefix(UNDONE).unwrap_or(l) } else { l }).collect();
+    let restored = back.join("\n") + "\n";
+    if sha(lines_of(&restored, e.from, e.to).as_bytes()) != e.sha {
+        return Err(format!("{} lines {}–{} changed since they were undone", e.file, e.from, e.to));
+    }
+    std::fs::write(&path, &restored).map_err(|err| err.to_string())?;
+    j.undone.pop();
+    save_journal(dir, &j)?;
+    match record_run(dir, session, &e.file, e.from, e.to, &e.by, true) {
+        Ok(out) => {
+            let entry = load_journal(dir).entries.last().cloned().unwrap_or(e);
+            Ok((out.session, entry))
+        }
+        Err(r) => {
+            // it did not run: the script and the journal stay as the undo left them
+            let _ = std::fs::write(&path, &text);
+            j.undone.push(e.clone());
+            let _ = save_journal(dir, &j);
+            let d = r.diagnostics.first();
+            Err(format!("{} line {}: {}", e.file, d.map(|d| d.line).unwrap_or(0), d.map(|d| d.message.clone()).unwrap_or_default()))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2101,8 +2187,16 @@ mod tests {
         let t = o.session.tracks.iter().find(|t| t.id == "tones").unwrap();
         assert_eq!(t.clips.iter().map(|c| c.start).collect::<Vec<_>>(), vec![96000, 3 * 96000]);
         assert_eq!(t.bus, "samples");
-        // the same script writes the same bytes
+        // the same script gives the same bytes, and the file is not written again
         let first = std::fs::read(sample_path(&dir, "t")).unwrap();
+        let written = std::fs::metadata(sample_path(&dir, "t")).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        apply(&script, &s, &dir).unwrap();
+        assert_eq!(first, std::fs::read(sample_path(&dir, "t")).unwrap());
+        assert_eq!(written, std::fs::metadata(sample_path(&dir, "t")).unwrap().modified().unwrap(), "an unchanged sample is left alone");
+        // a different cut of the same name is written
+        apply(&script.replace("0.25s to 0.75s", "0.25s to 0.5s"), &s, &dir).unwrap();
+        assert_ne!(first, std::fs::read(sample_path(&dir, "t")).unwrap());
         apply(&script, &s, &dir).unwrap();
         assert_eq!(first, std::fs::read(sample_path(&dir, "t")).unwrap());
         // slices
@@ -2207,6 +2301,60 @@ mod tests {
         // a refused line is not left in the script
         assert!(run_hand(&dir, &o4.session, &["clip bass at bar 30: delete".into()]).is_err());
         assert!(!std::fs::read_to_string(dir.join(&f2)).unwrap().contains("bar 30"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redo_runs_again_what_undo_took_back() {
+        let dir = std::env::temp_dir().join(format!("heihachi-redo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s0 = session();
+        let (f1, o1) = run_new(&dir, &s0, "bass down", "track bass: gain = -4\ntrack bass: pan = -0.2", "assistant").unwrap();
+        let (f2, o2) = run_hand(&dir, &o1.session, &["clip bass at bar 1: end at bar 3".into()]).unwrap();
+        let (_, o3) = run_hand(&dir, &o2.session, &["clip bass at bar 1: copy to bar 5".into()]).unwrap();
+        assert!(redo(&dir, &o3.session).is_err(), "nothing was undone");
+        // three undos: the two gestures, then the whole script
+        let (u, _) = undo(&dir).unwrap();
+        assert_eq!(session_bytes(&u), session_bytes(&o2.session));
+        let (u, _) = undo(&dir).unwrap();
+        assert_eq!(session_bytes(&u), session_bytes(&o1.session));
+        let (u, _) = undo(&dir).unwrap();
+        assert_eq!(session_bytes(&u), session_bytes(&s0));
+        assert_eq!(redoable(&dir), 3);
+        assert!(!std::fs::read_to_string(dir.join(&f1)).unwrap().lines().any(|l| l.starts_with("track")));
+        // redo brings them back in the order they ran, each as it was
+        let (r, e) = redo(&dir, &u).unwrap();
+        assert_eq!((e.file.as_str(), e.by.as_str()), (f1.as_str(), "assistant"));
+        assert_eq!(session_bytes(&r), session_bytes(&o1.session));
+        assert!(!std::fs::read_to_string(dir.join(&f1)).unwrap().contains("undone"));
+        let (r, e) = redo(&dir, &r).unwrap();
+        assert_eq!((e.from, e.to), (2, 2));
+        assert_eq!(session_bytes(&r), session_bytes(&o2.session));
+        let hand = std::fs::read_to_string(dir.join(&f2)).unwrap();
+        assert!(hand.contains("\nclip bass at bar 1: end at bar 3\n") && hand.contains("-- undone: clip bass at bar 1: copy to bar 5"));
+        let (r, _) = redo(&dir, &r).unwrap();
+        assert_eq!(session_bytes(&r), session_bytes(&o3.session));
+        assert_eq!(redo(&dir, &r).unwrap_err(), "nothing to redo");
+        let (again, matched) = replay(&dir, true).unwrap();
+        assert_eq!(session_bytes(&again), session_bytes(&o3.session));
+        assert_eq!(matched, vec![true, true, true]);
+        // a new edit after an undo: what was undone can no longer be redone
+        let (u, _) = undo(&dir).unwrap();
+        let (_, o4) = run_hand(&dir, &u, &["track bass: mute".into()]).unwrap();
+        assert_eq!(redoable(&dir), 0);
+        assert!(redo(&dir, &o4.session).is_err());
+        // a kernel change is undone and redone as a snapshot
+        let mut arranged = o4.session.clone();
+        arranged.tempo = 128.0;
+        record_snapshot(&dir, &arranged, "arranged").unwrap();
+        let (u, _) = undo(&dir).unwrap();
+        assert_eq!(session_bytes(&u), session_bytes(&o4.session));
+        let (r, e) = redo(&dir, &u).unwrap();
+        assert_eq!(e.by, "kernel");
+        assert_eq!(session_bytes(&r), session_bytes(&arranged));
+        let (again, _) = replay(&dir, true).unwrap();
+        assert_eq!(session_bytes(&again), session_bytes(&arranged));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
