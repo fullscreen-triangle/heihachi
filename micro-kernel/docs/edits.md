@@ -108,6 +108,16 @@ always writes the same bytes. Slices are named `<name>-1`, `<name>-2`, and so on
 `track <id> = sample <name> [bus <id>] at <moment>[, <moment>...]` makes a track that
 plays the sample. Its bus is `samples` (made when missing) unless another is given.
 
+### The song
+
+| Line | Sets |
+|---|---|
+| `key = F minor` | the song's key, which samples are tuned to; `key = none` takes it off |
+| `loop = bars 1-16` | the bars Play goes round; `loop = bar 5` is one bar, `loop = none` takes it off |
+
+The loop says how the song is played while it is worked on. A render is the whole
+song either way.
+
 ### Moments and lengths
 
 - **Moments**: `bar N` is where bar N starts, counted from 1. Decimals are allowed:
@@ -119,6 +129,10 @@ plays the sample. Its bus is `samples` (made when missing) unless another is giv
 ## In the studio
 
 - **Arrangement**:
+  - with a `loop` line in the song, **Space** goes round those bars, from the playhead
+    when it is inside them. The menu on the bar numbers sets the loop or takes it off;
+  - while the song plays, the bar it is in is lit, one bar after another. The line at
+    the playhead is shown while the song is stopped;
   - drag across the bar numbers to loop those bars, with the session as it is (**L** stops it);
   - a right-click opens a menu for what is under the mouse. On a clip: copy, cut,
     paste, duplicate, split, delete, loop its bars, hear its track alone, mute or solo
@@ -139,6 +153,13 @@ plays the sample. Its bus is `samples` (made when missing) unless another is giv
   - a click on a clip while the song plays selects it and leaves the song playing;
   - drag across the reference lane, then **Make sample**, to cut that span into a
     sample on a new track.
+- **Samples**:
+  - while the song or its loop plays, a sample you move onto is heard in time with it:
+    a loop from where the song is in it, a one-shot on the next 16th;
+  - **A** keeps it playing in the sketch, in time with the song, while you go on
+    through the list;
+  - **P** writes it into the arrangement at the playhead, as a `sample` line and a
+    `track` line.
 - **Examples**:
   - **Make samples…** on a region cuts it whole, or slices it by its hits or by
     beats;

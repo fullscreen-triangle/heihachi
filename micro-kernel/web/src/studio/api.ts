@@ -248,6 +248,8 @@ export interface Session {
   sections?: Section[];
   /** The song's key (`F minor`), set by `key = …` in an edit script. */
   key?: string;
+  /** The bars Play goes round (first and last, from 1), set by `loop = bars 1-16`. */
+  loop?: [number, number];
 }
 
 export interface Bounce {

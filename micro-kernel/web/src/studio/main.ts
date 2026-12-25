@@ -81,17 +81,40 @@ async function main() {
     const u = store.unheard(rev);
     return Array.isArray(u) && u.length === 0;
   };
+  /** The bars the song goes round, when its edits say so (`loop = bars 1-16`). */
+  const songLoop = (): LoopRegion | null => {
+    const l = store.session?.loop;
+    if (!l) return null;
+    return { from: l[0], to: l[1], label: l[0] === l[1] ? `bar ${l[0]}` : `bars ${l[0]}–${l[1]}`, song: true };
+  };
   player.live = (seconds) => {
-    if (!store.session || renderIsCurrent()) return false;
+    if (!store.session) return false;
+    // a song with a loop is played round it, from where the playhead is in it
+    const loop = songLoop();
+    if (loop) {
+      plans.stop();
+      void looper.start(loop, seconds);
+      return true;
+    }
+    if (renderIsCurrent()) return false;
     plans.stop();
     void looper.run(seconds);
     return true;
   };
   player.onSeek = (seconds) => {
     if (looper.running) void looper.run(seconds);
+    else looper.jump(seconds);
   };
-  // a change while a render plays: the session takes over where the song is
   store.on('session', () => {
+    // the song's loop was moved or taken off while it played
+    const r = looper.region;
+    if (r?.song) {
+      const now = songLoop();
+      if (!now) looper.stop();
+      else if (now.from !== r.from || now.to !== r.to) void looper.start(now);
+      return;
+    }
+    // a change while a render plays: the session takes over where the song is
     if (!player.audio.paused && player.source === 'render' && !looper.playing && !renderIsCurrent()) void looper.run(player.position());
   });
   /** What L loops: what you point at, else the section under the playhead,
@@ -221,7 +244,7 @@ async function main() {
   const openMixer = () => wb.daw.open(wb.daw.find('mixer') ?? new MixerTab(store));
   const openCharts = () => wb.daw.open(wb.daw.find('charts') ?? new ChartsTab(store, player));
   const examplesTab = new ExamplesTab(store, plans, player);
-  const libraryTab = new LibraryTab(store);
+  const libraryTab = new LibraryTab(store, looper);
   const openLibrary = () => {
     wb.toggleDaw(true);
     wb.daw.open(libraryTab);
@@ -388,7 +411,7 @@ async function main() {
     const bars = r.from === r.to ? `bar ${r.from}` : `bars ${r.from}–${r.to}`;
     loopChip.append(
       el('span', { class: `chip plan${looper.updating ? ' busy' : ''}`, title: 'The loop plays the session as it is now: change a mute, solo or fader and the next round has it. Nothing is written to the project.' }, [
-        `⟳ ${/^bars? \d/.test(r.label) ? '' : `${r.label} · `}${bars}${looper.updating ? ' · catching up…' : ''}`,
+        `⟳ ${r.song ? 'the song · ' : /^bars? \d/.test(r.label) ? '' : `${r.label} · `}${bars}${looper.updating ? ' · catching up…' : ''}`,
         x,
       ]),
     );

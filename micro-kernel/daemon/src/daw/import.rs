@@ -306,6 +306,7 @@ pub fn import_folder(
             reference,
             sections: Vec::new(),
             key: None,
+            loop_bars: None,
         },
         report,
     ))

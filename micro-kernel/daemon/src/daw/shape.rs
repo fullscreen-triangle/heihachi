@@ -622,6 +622,7 @@ mod tests {
             reference: None,
             sections: Vec::new(),
             key: None,
+            loop_bars: None,
         };
         (dir, s)
     }

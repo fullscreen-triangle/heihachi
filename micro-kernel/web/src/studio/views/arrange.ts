@@ -464,6 +464,13 @@ export class ArrangeTab implements Tab {
       return { label: x === y ? `Loop bar ${x}` : `Loop bars ${x}–${y}`, keys: 'L', run: () => void looper.start({ from: x, to: y, label }) };
     };
     const stopLoop: MenuEntry = looper?.region ? { label: 'Stop the loop', keys: 'L', run: () => looper.stop() } : null;
+    // the song's own loop, which Play goes round: an edit line, kept with the song
+    const songLoop = (a: number, b: number): MenuEntry => {
+      if (s.loop?.[0] === a && s.loop?.[1] === b) return null;
+      const bars = a === b ? `bar ${a}` : `bars ${a}-${b}`;
+      return { label: `Make ${a === b ? `bar ${a}` : `bars ${a}–${b}`} the song's loop`, keys: 'Play goes round it', run: () => void this.edit([`loop = ${bars}`]) };
+    };
+    const noSongLoop: MenuEntry = s.loop ? { label: "Take the song's loop off", keys: 'Play runs on', run: () => void this.edit(['loop = none']) } : null;
     const entries: MenuEntry[] = [];
     if (hit?.kind === 'clip' && hit.track && hit.clip) {
       const { track, clip } = hit;
@@ -501,6 +508,10 @@ export class ArrangeTab implements Tab {
         loopItem(t, t, `bar ${bar}`),
         loopItem(t, (bar + 3) * bs, `bars ${bar}–${bar + 3}`),
         stopLoop,
+        'sep',
+        looper?.region && !looper.region.song ? songLoop(looper.region.from, looper.region.to) : null,
+        songLoop(1, Math.max(1, Math.ceil(this.store.songLength() / bs - 1e-6))),
+        noSongLoop,
       );
     } else entries.push(stopLoop);
     showMenu(e.clientX, e.clientY, [...entries, ...this.historyItems()], this.refocus);
@@ -1174,6 +1185,21 @@ export class ArrangeTab implements Tab {
       g.stroke();
       g.fillStyle = '#bff3ee';
       g.fillText(`⟳ ${this.looper?.updating ? 'loop · catching up…' : 'loop'}`, a + 4, 15);
+    } else if (!lb && s.loop) {
+      // the song's loop at rest: the bars Play will go round
+      const a = x((s.loop[0] - 1) * bs);
+      const b = x(s.loop[1] * bs);
+      g.fillStyle = '#3fb3a826';
+      g.fillRect(a, 0, b - a, RULER);
+      g.strokeStyle = '#3fb3a8aa';
+      g.beginPath();
+      g.moveTo(a + 0.5, 0);
+      g.lineTo(a + 0.5, RULER);
+      g.moveTo(b - 0.5, 0);
+      g.lineTo(b - 0.5, RULER);
+      g.moveTo(a, RULER - 0.5);
+      g.lineTo(b, RULER - 0.5);
+      g.stroke();
     }
 
     this.overview(g, this.ref, TOP, w, 'reference · short-term LUFS', '#6f6448', '#e2b53e');
@@ -1277,6 +1303,14 @@ export class ArrangeTab implements Tab {
     this.drawPlayhead();
   }
 
+  /** The bar that is lit (0-based), or -1. */
+  private litBar = -1;
+  /** Where the playhead was when it was last drawn. */
+  private lastHead = 0;
+
+  /** Where the song is. While it stands, a line at the playhead. While it
+   * plays, the bar it is in is lit, one bar after another: a clock to see,
+   * where a metronome would click. */
   private drawPlayhead() {
     const view = this.canvas.parentElement!;
     let line = view.querySelector('.playhead') as HTMLElement | null;
@@ -1284,11 +1318,44 @@ export class ArrangeTab implements Tab {
       line = el('div', { class: 'playhead' });
       view.append(line);
     }
+    let light = view.querySelector('.barlight') as HTMLElement | null;
+    if (!light) {
+      light = el('div', { class: 'barlight' });
+      view.append(light);
+    }
+    const w = view.clientWidth;
     const px = (this.store.playhead - this.left) * this.pxPerSec;
+    const playing = this.store.playing;
     line.style.transform = `translateX(${px}px)`;
-    line.style.display = px < 0 || px > view.clientWidth ? 'none' : 'block';
-    if (this.store.playing && px > view.clientWidth * 0.92) {
-      this.left = this.store.playhead - (view.clientWidth * 0.1) / this.pxPerSec;
+    line.style.display = playing || px < 0 || px > w ? 'none' : 'block';
+    const bs = this.store.barSeconds;
+    const bar = playing && bs > 0 && this.pxPerSec ? Math.floor(this.store.playhead / bs + 1e-6) : -1;
+    const a = Math.max(0, (bar * bs - this.left) * this.pxPerSec);
+    const b = Math.min(w, ((bar + 1) * bs - this.left) * this.pxPerSec);
+    if (bar < 0 || b <= a) {
+      light.style.display = 'none';
+      this.litBar = -1;
+    } else {
+      light.style.display = 'block';
+      light.style.transform = `translateX(${a}px)`;
+      light.style.width = `${Math.max(2, b - a)}px`;
+      light.dataset.bar = String(bar + 1);
+      if (bar !== this.litBar) {
+        // the tick: the bar comes on brighter than it stays
+        this.litBar = bar;
+        light.classList.remove('tick');
+        void light.offsetWidth;
+        light.classList.add('tick');
+      }
+    }
+    // the view goes with the song: on when it nears the right edge, back
+    // when the song goes back (a loop comes round) to bars left of it. Not
+    // while the tab is hidden (no width), which used to drag the view to
+    // wherever the song was.
+    const back = this.store.playhead < this.lastHead - 0.05;
+    this.lastHead = this.store.playhead;
+    if (playing && w > 0 && this.pxPerSec && (px > w * 0.92 || (back && px < 0))) {
+      this.left = Math.max(0, this.store.playhead - (w * 0.1) / this.pxPerSec);
       this.draw();
     }
   }

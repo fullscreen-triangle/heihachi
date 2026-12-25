@@ -325,6 +325,28 @@ click on a clip while the song plays selects it and does not move the playhead. 
 is the same thing over fixed bars: drag across the bar numbers in Arrange, press L, or
 double-click a section.
 
+**The song's loop** (`daw/edit.rs`, `loop.ts`). The edit line `loop = bars 1-16` sets
+the bars Play goes round, and `loop = none` takes them off. The session keeps them as
+`loop`, so they are in the journal with every other edit. A render is the whole song
+either way. With a loop set, Play starts it from the playhead when the playhead is
+inside its bars, and from its top otherwise. A click on the bar numbers moves the
+playing loop to that moment. The bars are drawn on the ruler while the song is stopped.
+
+**The bar lights** (`views/arrange.ts`). While the song plays, the bar it is in is lit:
+bright over the bar numbers and faintly down the lanes. Each bar comes on brighter than
+it stays, so the change of bar is seen as a tick. The line at the playhead is shown only
+while the song is stopped, where split and paste need the exact moment.
+
+**Samples in time with the song** (`views/library.ts`, `views/sketch.ts`, `loop.ts`).
+The sample player and the sketch play on the audio clock the song plays on, and ask
+the player where the song is at a moment of that clock (`songAt`). While the song or a
+loop plays, a loop selected in Samples starts at the song's position in it, and a
+one-shot sounds on the next 16th. One sample is auditioned at a time. **A** keeps the
+selected one in the sketch, whose first bar is then the song's, so kept samples and the one
+being auditioned are heard together and in time. A one-shot kept in the sketch comes
+round on every bar. When the song starts again or jumps, the kept samples and the
+auditioned loop start again at the song's position.
+
 A render (F5) is a bounce made on request: measured, and kept in the project's bounces
 folder as a revision. While the latest one is still the session, Play plays it; a change while it
 plays hands over to the session at the same place in the song. The master lane draws

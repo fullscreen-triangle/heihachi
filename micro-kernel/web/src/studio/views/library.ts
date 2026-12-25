@@ -14,6 +14,13 @@
  * an edit script. N plans it instead: the same lines are written under a
  * slot of the profile (track.profile), over the slot's bars, and nothing is
  * placed in the song until that plan is filled (views/profile.ts).
+ *
+ * The samples play on the song's audio clock (loop.ts). While the song or
+ * its loop plays, a loop you move onto comes in where the song is in it,
+ * and a one-shot sounds on the next 16th, so each is heard in time with the
+ * arrangement. One sample is auditioned at a time; A keeps it playing in
+ * the sketch (views/sketch.ts), which plays along with the song, in time,
+ * while you go on through the list.
  */
 
 import { el, clear } from '../dom';
@@ -24,6 +31,7 @@ import { freeId, posWord, slugName } from '../editwords';
 import { SketchRack } from './sketch';
 import { namesIn } from './profile';
 import { pathEnt } from '../ribbons';
+import type { Looper } from '../loop';
 
 const ROW = 24;
 const FAMILIES = ['drums', 'bass', 'synth', 'keys', 'guitar', 'vocal', 'fx', 'other'];
@@ -90,7 +98,6 @@ export class LibraryTab implements Tab {
   private plans = new Map<string, TunePlan>();
   readonly sketch: SketchRack;
   private project: string | null = null;
-  private ctx: AudioContext | null = null;
   private buffers = new Map<string, Promise<AudioBuffer>>();
   private stats = new Map<string, Stats>();
   private playing: { id: string; src: AudioBufferSourceNode; gain: GainNode; at: number; dur: number; loop: boolean } | null = null;
@@ -98,13 +105,23 @@ export class LibraryTab implements Tab {
   private peaks: { id: string; w: number; lo: Float32Array; hi: Float32Array } | null = null;
   private loaded = false;
 
-  constructor(private store: Store) {
+  constructor(private store: Store, private looper: Looper) {
     this.el.tabIndex = 0;
     this.sketch = new SketchRack(store, {
       ctx: () => this.audio(),
       item: (id) => this.lib?.items.find((i) => i.id === id),
       url: (id, pitch, tuned) => this.partUrl(id, pitch, tuned),
       fileOf: (it) => this.fileOf(it),
+      songAt: (clock) => this.looper.songAt(clock),
+    });
+    // the song's clock is not replaced while a sample sounds on it
+    looper.guest = () => this.playing !== null || this.sketch.playing;
+    // the song started or jumped: what plays along finds its place in it
+    looper.onMoved(() => {
+      const p = this.playing;
+      const it = this.current();
+      if (p?.loop && it?.id === p.id) void this.play(it);
+      this.sketch.follow();
     });
     store.on('session', () => {
       const s = store.session;
@@ -485,6 +502,18 @@ export class LibraryTab implements Tab {
     }
   }
 
+  /** Keep the sample in the sketch (A). While the song plays, the sketch
+   * plays with it, so the sample goes on sounding, in time, as the list
+   * moves on to others. */
+  private async keep(it: LibItem): Promise<void> {
+    const name = await this.sketch.add(it);
+    if (!name || this.looper.songAt(this.audio().currentTime) === null) return;
+    if (!this.sketch.playing) await this.sketch.play();
+    await this.sketch.ready(name);
+    // it sounds from the sketch now, not twice
+    if (this.playing?.id === it.id && this.sketch.playing) this.stop();
+  }
+
   /** Put the sample, tuned as heard, into the arrangement at the playhead. */
   async toArrangement(it: LibItem): Promise<void> {
     const placed = await this.placeLines(it, null);
@@ -669,7 +698,7 @@ export class LibraryTab implements Tab {
     const it = this.current();
     this.drawQuick();
     if (!it) {
-      this.facts.append(el('span', { class: 'muted' }, ['↑↓ move and play · Space play/stop · 1–9 quick tags · T tag · A to the sketch · G play the sketch · P to the arrangement · / search']));
+      this.facts.append(el('span', { class: 'muted' }, ['↑↓ move and play · Space play/stop · 1–9 quick tags · T tag · A keep it playing (the sketch) · G play the sketch · P to the arrangement · / search']));
       this.drawWave();
       return;
     }
@@ -730,8 +759,9 @@ export class LibraryTab implements Tab {
       g.clearRect(0, 0, w, h);
       g.fillStyle = '#4fc1ff';
       for (let x = 0; x < w; x++) g.fillRect(x, h / 2 - hi[x] * h * 0.48, 1, Math.max(1, (hi[x] - lo[x]) * h * 0.48));
-      if (this.playing?.id === it.id && this.ctx) {
-        const t = this.ctx.currentTime - this.playing.at;
+      if (this.playing?.id === it.id) {
+        // a one-shot waiting for its 16th has not begun
+        const t = Math.max(0, this.playing.src.context.currentTime - this.playing.at);
         const pos = this.playing.loop ? t % this.playing.dur : Math.min(t, this.playing.dur);
         g.fillStyle = '#ffffff';
         g.fillRect((pos / this.playing.dur) * w, 0, Math.max(1, devicePixelRatio), h);
@@ -769,7 +799,7 @@ export class LibraryTab implements Tab {
     else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) void this.toggleQuick(Number(e.key) - 1);
     else if (e.key.toLowerCase() === 'a' && !e.ctrlKey && !e.metaKey) {
       const it = this.current();
-      if (it) void this.sketch.add(it);
+      if (it) void this.keep(it);
     } else if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey) {
       const it = this.current();
       if (it) void this.sketch.addInstrument(it);
@@ -931,10 +961,10 @@ export class LibraryTab implements Tab {
 
   // ── listening ───────────────────────────────────────────────────────
 
+  /** The song's audio clock (loop.ts): a sample started at a moment of the
+   * song stays there. */
   private audio(): AudioContext {
-    if (!this.ctx) this.ctx = new AudioContext({ latencyHint: 'interactive' });
-    if (this.ctx.state === 'suspended') void this.ctx.resume();
-    return this.ctx;
+    return this.looper.audio();
   }
 
   /** The decoded sample, fetched once; the 48 most recent are kept. */
@@ -994,9 +1024,22 @@ export class LibraryTab implements Tab {
     const loop = it.kind === 'loop';
     src.loop = loop;
     src.connect(gain);
-    // with the sketch playing, a loop starts where the sketch is in it
-    if (loop && from === 0) from = this.sketch.phase(buf.duration) ?? 0;
-    const at = ctx.currentTime + 0.005;
+    // on whole frames, as the song is played
+    const rate = ctx.sampleRate;
+    let at = Math.ceil((ctx.currentTime + 0.005) * rate) / rate;
+    const song = from === 0 ? this.looper.songAt(at) : null;
+    if (song !== null) {
+      // the song is playing: a loop comes in where the song is in it, a
+      // one-shot sounds on the next 16th
+      if (loop) from = Math.round((song % buf.duration) * rate) / rate;
+      else {
+        const step = 60 / (this.store.session?.tempo ?? 120) / 4;
+        at = Math.round((at + Math.max(0, Math.ceil(song / step - 1e-3) * step - song)) * rate) / rate;
+      }
+    } else if (loop && from === 0) {
+      // with only the sketch playing, a loop starts where the sketch is in it
+      from = this.sketch.phase(buf.duration) ?? 0;
+    }
     src.start(at, Math.max(0, Math.min(from, buf.duration - 0.001)));
     this.playing = { id: it.id, src, gain, at: at - from, dur: buf.duration, loop };
     src.onended = () => {
@@ -1017,11 +1060,16 @@ export class LibraryTab implements Tab {
 
   stop(): void {
     const p = this.playing;
-    if (!p || !this.ctx) return;
+    if (!p) return;
     this.playing = null;
-    const t = this.ctx.currentTime;
-    p.gain.gain.setTargetAtTime(0, t, 0.004);
-    p.src.stop(t + 0.03);
+    const t = p.src.context.currentTime;
+    try {
+      p.gain.gain.cancelScheduledValues(t);
+      p.gain.gain.setTargetAtTime(0, t, 0.004);
+      p.src.stop(t + 0.03);
+    } catch {
+      /* its clock is gone */
+    }
     this.drawRows();
   }
 }

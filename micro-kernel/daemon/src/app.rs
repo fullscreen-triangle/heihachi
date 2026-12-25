@@ -242,6 +242,7 @@ fn seed(projects_root: &Path) -> Result<String, String> {
         reference: None,
         sections: Vec::new(),
         key: None,
+        loop_bars: None,
     };
     Project::create(&projects_root.join("untitled"), session)?;
     Ok("untitled".into())
@@ -2597,6 +2598,7 @@ mod tests {
             reference: None,
             sections: Vec::new(),
             key: None,
+            loop_bars: None,
         }
     }
 

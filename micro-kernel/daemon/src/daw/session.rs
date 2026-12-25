@@ -35,6 +35,11 @@ pub struct Session {
     /// Samples in the library are tuned to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The bars Play goes round (first and last, counted from 1), set by an
+    /// edit line `loop = bars 1-16`. It says how the song is played while it
+    /// is worked on; a render is the whole song either way.
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    pub loop_bars: Option<(u32, u32)>,
 }
 
 /// A named span of the song, in bars from the session origin (bar 0 starts

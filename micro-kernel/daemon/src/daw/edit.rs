@@ -217,6 +217,8 @@ pub enum Stmt {
     Instrument(Box<Instrument>),
     /// `key = F minor` (or `none`): the song's key.
     Key(Option<String>),
+    /// `loop = bars 1-16` (or `bar 5`, or `none`): the bars Play goes round.
+    Loop(Option<(u32, u32)>),
     Slice { name: String, source: Source, from: Pos, to: Pos, by: SliceBy, fade_ms: f64 },
     NewTrack { id: String, sample: String, bus: Option<String>, at: Vec<Pos> },
 }
@@ -626,6 +628,33 @@ fn positions(w: &[String]) -> Result<Vec<Pos>, Fail> {
     Ok(out)
 }
 
+/// The bars of a `loop =` line: `bars A-B`, `bar A`, or `none`. Whole bars,
+/// counted from 1, at most 4096 of them.
+fn loop_bars(text: &str) -> Result<Option<(u32, u32)>, String> {
+    let w: Vec<&str> = text.split_whitespace().collect();
+    let bar = |x: &str| x.parse::<u32>().ok().filter(|n| (1..=4096).contains(n)).ok_or(format!("{x:?} is not a bar: bars are whole and counted from 1"));
+    match w.as_slice() {
+        ["none"] => Ok(None),
+        ["bar", a] => bar(a).map(|a| Some((a, a))),
+        ["bars", ab] => {
+            let (a, b) = ab.split_once(['-', '\u{2013}']).ok_or("write the bars as `bars 1-16`")?;
+            let (a, b) = (bar(a)?, bar(b)?);
+            if b < a {
+                return Err(format!("bars {a}-{b} end before they start"));
+            }
+            Ok(Some((a, b)))
+        }
+        ["bars", a, "to", b] | ["bar", a, "to", "bar", b] => {
+            let (a, b) = (bar(a)?, bar(b)?);
+            if b < a {
+                return Err(format!("bars {a}-{b} end before they start"));
+            }
+            Ok(Some((a, b)))
+        }
+        _ => Err(format!("{:?} does not name bars", text.trim())),
+    }
+}
+
 fn statement(text: &str) -> Result<Stmt, Fail> {
     let text = text.trim();
     if let Some(t) = text.strip_prefix("edit ") {
@@ -635,6 +664,12 @@ fn statement(text: &str) -> Result<Stmt, Fail> {
         return match tune::parse_key(k) {
             Ok(key) => Ok(Stmt::Key(key.map(|k| k.word()))),
             Err(e) => fail(e, "e.g. `key = F minor`, `key = A# major`, `key = none`"),
+        };
+    }
+    if let Some(l) = text.strip_prefix("loop =").or_else(|| text.strip_prefix("loop=")) {
+        return match loop_bars(l) {
+            Ok(bars) => Ok(Stmt::Loop(bars)),
+            Err(e) => fail(e, "e.g. `loop = bars 1-16`, `loop = bar 5`, `loop = none`"),
         };
     }
     // sample / slice / track = sample
@@ -1363,6 +1398,14 @@ impl Run<'_> {
                 self.s.tracks[ti].clips = clips;
                 self.done.push(format!("{track}: {} clip{} added from {}", starts.len(), if starts.len() == 1 { "" } else { "s" }, self.say_pos(starts[0])));
             }
+            Stmt::Loop(bars) => {
+                self.s.loop_bars = *bars;
+                self.done.push(match bars {
+                    Some((a, b)) if a == b => format!("loop: bar {a}"),
+                    Some((a, b)) => format!("loop: bars {a}-{b}"),
+                    None => "loop: none".into(),
+                });
+            }
             Stmt::Key(k) => {
                 self.s.key = k.clone();
                 self.done.push(match k {
@@ -2088,6 +2131,7 @@ mod tests {
             reference: None,
             sections: Vec::new(),
             key: None,
+            loop_bars: None,
         }
     }
 
@@ -2268,6 +2312,16 @@ mod tests {
         assert_eq!(b.len() / 2, 24000);
         assert!(refused(&format!("sample v = file \"{}\" 0s to 1s fit 1 bar repitch", file.display()), &s).message.contains("repitch"));
         assert!(refused("key = H minor", &s).message.contains("not a key"));
+        // the bars Play goes round: kept in the session, taken off again
+        let l = apply("loop = bars 1-16", &s, &dir).unwrap();
+        assert_eq!(l.session.loop_bars, Some((1, 16)));
+        assert!(serde_json::to_string(&l.session).unwrap().contains("\"loop\":[1,16]"));
+        assert_eq!(apply("loop = bar 5", &l.session, &dir).unwrap().session.loop_bars, Some((5, 5)));
+        assert_eq!(apply("loop = none", &l.session, &dir).unwrap().session.loop_bars, None);
+        assert!(!serde_json::to_string(&s).unwrap().contains("\"loop\""));
+        assert!(refused("loop = bars 8-3", &s).message.contains("end before"));
+        assert!(refused("loop = bars 0-4", &s).message.contains("not a bar"));
+        assert!(refused("loop = the drop", &s).message.contains("does not name bars"));
         let o = apply("key = none", &o.session, &dir).unwrap();
         assert_eq!(o.session.key, None);
         let _ = std::fs::remove_dir_all(&dir);

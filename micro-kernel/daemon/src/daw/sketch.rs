@@ -15,6 +15,8 @@
 //! - `bars N` is the sketch's length (1–64); without it, the longest part's.
 //! - A part is `<name> = "<library id>"` and any of: `gain <dB>`, `pitch ±N`
 //!   (semitones on top of the tuning), `as-is` (not tuned), `mute`, `solo`.
+//!   A loop comes round at its own length; a one-shot on every bar (every
+//!   second bar if it is longer than one, and so on).
 //! - An instrument is a sample played at any note (sangoma-dsp's sampler):
 //!   `<name> = instrument "<library id>"` and any of `root <note>` (the note
 //!   the sample sounds at; from its name or its audio otherwise),

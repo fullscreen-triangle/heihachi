@@ -109,7 +109,7 @@ pub fn named(source: &str, dir: &Path) -> Vec<(String, &'static str)> {
                     add(file_ent(dir, f), "plays");
                 }
             }
-            Stmt::Title(_) | Stmt::Key(_) => {}
+            Stmt::Title(_) | Stmt::Key(_) | Stmt::Loop(_) => {}
         }
     }
     out
@@ -293,6 +293,7 @@ mod tests {
             reference: None,
             sections: vec![Section { id: "drop-1".into(), name: "drop 1".into(), kind: "drop".into(), start_bar: 0, end_bar: 8, source: String::new() }],
             key: None,
+            loop_bars: None,
         }
     }
 

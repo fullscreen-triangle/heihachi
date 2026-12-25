@@ -274,6 +274,15 @@ body.dropping .wb::after { content: 'Drop audio to add it as an example'; positi
 .arr-view { flex: 1; position: relative; min-width: 0; overflow: hidden; }
 .arr-canvas { display: block; cursor: text; }
 .playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: #fff; pointer-events: none; box-shadow: 0 0 4px #fff8; }
+/* the bar the song is in, lit while it plays: bright on the bar numbers (22px), a wash down the lanes */
+.barlight {
+  position: absolute; top: 0; bottom: 0; left: 0; display: none; pointer-events: none;
+  background: linear-gradient(to bottom, #ffffff5c 0, #ffffff5c 22px, #ffffff17 22px);
+  box-shadow: inset 1px 0 0 #ffffffc0, inset -1px 0 0 #ffffff40;
+}
+.barlight::after { content: ''; position: absolute; inset: 0; background: #fff; opacity: 0; }
+.barlight.tick::after { animation: bartick 0.2s ease-out; }
+@keyframes bartick { from { opacity: 0.4; } to { opacity: 0; } }
 .ms {
   width: 20px; height: 18px; border: 1px solid #555; background: #2b2b2b; border-radius: 2px;
   font-size: 10px; font-weight: 700; cursor: pointer; padding: 0; color: #aaa;

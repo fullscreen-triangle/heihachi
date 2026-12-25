@@ -20,6 +20,11 @@
  * crossfade, so a mute lands within about a second and nothing restarts.
  * Bars already computed for the session as it is are kept until it changes,
  * so moving the playhead back into them plays at once.
+ *
+ * The song's own loop (`loop = bars 1-16` in an edit, kept in the session)
+ * is the loop Play starts. The audio clock the song plays on is also the
+ * clock of what plays along with it: the sample player asks `songAt` where
+ * the song is at a moment of that clock, and starts its samples there.
  */
 
 import { same } from './mixdiff';
@@ -31,6 +36,8 @@ export interface LoopRegion {
   from: number;
   to: number;
   label: string;
+  /** The song's own loop (`loop = …` in the session), which Play goes round. */
+  song?: boolean;
 }
 
 /** One stretch of a run, scheduled on the audio clock. */
@@ -88,6 +95,12 @@ export class Looper {
   /** The session the last change was heard from, and how many there were. */
   private heard: Store['session'] = null;
   private mix = 0;
+  /** Where in a loop (seconds from its top) the next take comes in, once. */
+  private enter: number | undefined;
+  /** What plays along with the song on its clock (the sample player): true
+   * while it sounds, so the clock is not replaced under it. */
+  guest: (() => boolean) | null = null;
+  private movedListeners = new Set<() => void>();
 
   constructor(private store: Store, private player: Player) {
     this.heard = store.session;
@@ -122,6 +135,29 @@ export class Looper {
     this.listeners.forEach((f) => f());
   }
 
+  /** Told when the song starts sounding or jumps: what plays along with it
+   * finds its place again. */
+  onMoved(fn: () => void): void {
+    this.movedListeners.add(fn);
+  }
+
+  private moved() {
+    this.movedListeners.forEach((f) => f());
+  }
+
+  /** The song position (seconds) heard at a moment of the audio clock, or
+   * null while the song does not sound. */
+  songAt(clock: number): number | null {
+    if (!this.ctx) return null;
+    if (this.region) {
+      const span = this.span;
+      if (!span || !this.src || !this.dur) return null;
+      return span[0] + ((((clock - this.t0) % this.dur) + this.dur) % this.dur);
+    }
+    if (this.running && this.anchor) return this.positionAt(clock);
+    return null;
+  }
+
   /** A loop or a run is what is heard. */
   get playing(): boolean {
     return this.region !== null || this.running;
@@ -143,11 +179,13 @@ export class Looper {
     return [a, b];
   }
 
-  private async context(): Promise<AudioContext> {
+  /** The audio clock the song plays on. The sample player plays on the same
+   * one, so a sample started at a moment of the song stays there. */
+  audio(): AudioContext {
     // at the session's rate, so a take is played sample for sample and two
     // stretches of a run meet exactly
     const rate = this.store.session?.sample_rate;
-    if (this.ctx && rate && this.ctx.sampleRate !== rate && !this.src && !this.pieces.length) {
+    if (this.ctx && rate && this.ctx.sampleRate !== rate && !this.src && !this.pieces.length && !this.guest?.()) {
       void this.ctx.close();
       this.ctx = null;
     }
@@ -158,8 +196,14 @@ export class Looper {
         this.ctx = new AudioContext();
       }
     }
-    await this.ctx.resume();
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
     return this.ctx;
+  }
+
+  private async context(): Promise<AudioContext> {
+    const ctx = this.audio();
+    await ctx.resume();
+    return ctx;
   }
 
   /** Bars `from`..`to` (1-based, inclusive) as the session sounds now, from
@@ -190,15 +234,30 @@ export class Looper {
     await this.start(region);
   }
 
-  async start(region: LoopRegion): Promise<void> {
+  /** Loop these bars: from their top, or from `from` (song seconds) when
+   * that moment is inside them. */
+  async start(region: LoopRegion, from?: number): Promise<void> {
     this.player.pause();
     this.endRun();
     const moving = this.src !== null;
     this.region = region;
+    const span = this.span;
+    this.enter = span && from !== undefined && from > span[0] && from < span[1] - 0.05 ? from - span[0] : undefined;
     this.changed();
     // a new region starts from its top; the same region keeps its phase
     if (moving) this.stopSource();
     await this.take();
+  }
+
+  /** Move a playing loop to a moment of the song inside it. False when
+   * no loop plays or the moment is outside its bars. */
+  jump(seconds: number): boolean {
+    const span = this.span;
+    const buf = this.src?.buffer;
+    if (!span || !buf || seconds < span[0] || seconds >= span[1]) return false;
+    this.enter = seconds - span[0];
+    this.swap(buf);
+    return true;
   }
 
   /** Render the loop's bars with the session as it is now, and swap them in. */
@@ -243,7 +302,11 @@ export class Looper {
     const rate = ctx.sampleRate;
     // on whole frames, as a run is (see `anchor`)
     const at = Math.round((ctx.currentTime + 0.03) * rate) / rate;
-    const phase = this.src && this.dur ? (((at - this.t0) % this.dur) + this.dur) % this.dur : 0;
+    // where the loop is; or where it was asked to come in; or its top
+    const enter = this.enter;
+    this.enter = undefined;
+    const jumped = enter !== undefined || !this.src;
+    const phase = enter !== undefined ? enter : this.src && this.dur ? (((at - this.t0) % this.dur) + this.dur) % this.dur : 0;
     const offset = (Math.round(phase * rate) % buf.length) / rate;
     const g = ctx.createGain();
     g.gain.setValueAtTime(this.src ? 0 : 1, at);
@@ -264,6 +327,7 @@ export class Looper {
     this.dur = buf.duration;
     this.store.playing = true;
     this.follow();
+    if (jumped) this.moved();
   }
 
   private stopSource() {
@@ -428,7 +492,9 @@ export class Looper {
       g.gain.setValueAtTime(sounding ? 0 : 1, at / rate);
       if (sounding) g.gain.linearRampToValueAtTime(1, at / rate + FADE);
       s.start(at / rate, offset / rate);
+      const began = !this.anchor;
       this.anchor ??= { clock: at, song: start + offset };
+      if (began) queueMicrotask(() => this.moved());
       // what was sounding, and what was waiting, heard an older session
       for (const p of this.pieces) {
         p.gain.gain.cancelScheduledValues(at / rate);

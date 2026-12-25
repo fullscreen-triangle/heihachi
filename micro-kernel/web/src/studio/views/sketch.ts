@@ -4,9 +4,15 @@
  * A sketch is a file, `sketches/<name>.sketch` (daw/sketch.rs), so what you
  * put together is kept, readable and editable as text. Every part is heard
  * tuned to the song (the Samples tab's tuning), all parts start together
- * and each loops at its own length. While the sketch plays, a loop you
- * audition in the list starts in phase with it, so you hear the bass you
- * are choosing against the drums you chose.
+ * and each loops at its own length; a one-shot comes round on every bar
+ * (every second bar if it is longer than one, and so on). While the sketch
+ * plays, a loop you audition in the list starts in phase with it, so you
+ * hear the bass you are choosing against the drums you chose.
+ *
+ * With the song or its loop playing (loop.ts), the sketch's bar 1 is the
+ * song's: its parts come in where the song is, and find their place again
+ * when the song jumps. So the parts you keep here are heard in time with
+ * the arrangement.
  *
  * An instrument part plays one sample at any note (instrument.ts: the
  * sangoma-dsp sampler, and the stages of a Sangoma construct after it, in
@@ -65,6 +71,9 @@ export interface SketchHost {
   /** The part's audio as heard: tuned (with extra semitones) or as it is. */
   url(id: string, pitch: number, tuned: boolean): string;
   fileOf(it: LibItem): string;
+  /** The song position (seconds) heard at a moment of the audio clock, or
+   * null while the song does not sound. */
+  songAt(clock: number): number | null;
 }
 
 const stem = (name: string) => name.replace(/\.[^.]+$/, '');
@@ -212,9 +221,12 @@ export class SketchRack {
     await this.write(lines);
   }
 
-  /** Add a library sample as a part (A in the list). */
-  async add(it: LibItem): Promise<void> {
-    if (!this.store.session) return void this.store.say('open a project first: a sketch belongs to one', 'warn');
+  /** Add a library sample as a part (A in the list). Its name, if it was added. */
+  async add(it: LibItem): Promise<string | null> {
+    if (!this.store.session) {
+      this.store.say('open a project first: a sketch belongs to one', 'warn');
+      return null;
+    }
     if (!this.file) {
       this.file = 'sketches/sketch-1.sketch';
       this.source = '-- samples played together, tuned to the song\n';
@@ -226,6 +238,13 @@ export class SketchRack {
     lines.push(partLine({ name, sample: it.id, gain_db: 0, pitch: 0, tuned: true, mute: false, solo: false, line: 0 }));
     await this.write(lines);
     this.store.say(`${this.file}: ${name} = ${stem(it.name)}`);
+    return this.parts.some((p) => p.name === name) ? name : null;
+  }
+
+  /** Resolves once a part's audio is there (so, while the sketch plays, once it sounds). */
+  async ready(name: string): Promise<void> {
+    const p = this.parts.find((x) => x.name === name);
+    if (p && !p.instrument) await this.audio(p).catch(() => null);
   }
 
   /** Add a library sample as an instrument (I in the list), at its root. */
@@ -406,6 +425,12 @@ export class SketchRack {
   // ── instruments ─────────────────────────────────────────────────────
 
   private bus(): GainNode {
+    // the audio clock was replaced (another project, another rate): what was made on the old one is gone
+    if (this.out && this.out.context !== this.host.ctx()) {
+      this.out = null;
+      this.voices.clear();
+      this.freeInstruments();
+    }
     if (!this.out) {
       this.out = this.host.ctx().createGain();
       this.out.connect(this.host.ctx().destination);
@@ -592,7 +617,9 @@ export class SketchRack {
       have = fetch(this.host.url(p.sample, p.pitch, p.tuned)).then(async (r) => {
         if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `${r.status}`);
         const h = r.headers.get('x-heihachi-plan');
-        const buf = await ctx.decodeAudioData(await r.arrayBuffer());
+        const got = await ctx.decodeAudioData(await r.arrayBuffer());
+        // a one-shot comes round on the bar, not at its own length
+        const buf = this.host.item(p.sample)?.kind === 'one-shot' ? this.onTheBar(ctx, got) : got;
         return { buf, plan: h ? (JSON.parse(h) as Plan) : null };
       });
       have.catch(() => this.buffers.delete(k));
@@ -600,6 +627,44 @@ export class SketchRack {
       while (this.buffers.size > 32) this.buffers.delete(this.buffers.keys().next().value!);
     }
     return have;
+  }
+
+  /** A one-shot with silence after it up to the next whole bar. */
+  private onTheBar(ctx: AudioContext, buf: AudioBuffer): AudioBuffer {
+    const bar = 240 / (this.store.session?.tempo ?? 120);
+    const bars = Math.max(1, Math.ceil(buf.duration / bar - 1e-6));
+    const frames = Math.round(bars * bar * buf.sampleRate);
+    if (frames <= buf.length) return buf;
+    const out = ctx.createBuffer(buf.numberOfChannels, frames, buf.sampleRate);
+    for (let c = 0; c < buf.numberOfChannels; c++) out.getChannelData(c).set(buf.getChannelData(c));
+    return out;
+  }
+
+  /** When the sketch's bar 1 is, on the audio clock: the song's, if the
+   * song sounds at `soon`; else `soon`, on a 128-frame block, where the
+   * worklet starts a pattern's notes, as the kernel's render does from frame 0. */
+  private origin(ctx: AudioContext, soon: number): number {
+    const song = this.host.songAt(soon);
+    if (song !== null) return soon - song;
+    const sr = ctx.sampleRate;
+    return (Math.ceil((soon * sr) / 128) * 128) / sr;
+  }
+
+  /** The song started or jumped: the parts find their place in it again. */
+  follow(): void {
+    if (!this.playing) return;
+    const ctx = this.host.ctx();
+    const soon = ctx.currentTime + 0.05;
+    if (this.host.songAt(soon) === null) return;
+    this.t0 = this.origin(ctx, soon);
+    for (const v of this.voices.values()) {
+      v.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.005);
+      v.src.stop(ctx.currentTime + 0.05);
+    }
+    this.voices.clear();
+    // their patterns are sent again, from the new bar 1
+    for (const x of this.insts.values()) void x.then((y) => y && (y.pattern = ''));
+    this.sync();
   }
 
   /** Where in its loop a buffer of `dur` seconds is now, if the sketch plays. */
@@ -616,10 +681,7 @@ export class SketchRack {
     await Promise.all(this.parts.filter((p) => p.instrument).map((p) => this.instrument(p)));
     this.stop();
     this.bus();
-    // on a 128-frame block, where the worklet starts a pattern's notes, as
-    // the kernel's render does from frame 0
-    const sr = ctx.sampleRate;
-    this.t0 = (Math.ceil(((ctx.currentTime + 0.05) * sr) / 128) * 128) / sr;
+    this.t0 = this.origin(ctx, ctx.currentTime + 0.05);
     this.playing = true;
     this.sync();
     this.draw();
@@ -655,7 +717,7 @@ export class SketchRack {
         const text = JSON.stringify(steps);
         if (x.pattern !== text) {
           x.pattern = text;
-          x.voice.pattern({ t0: Math.round(this.t0 * sr), step: this.stepSec() * sr, steps });
+          x.voice.pattern({ t0: Math.round((this.t0 * sr) / 128) * 128, step: this.stepSec() * sr, steps });
         }
       });
     }
@@ -678,9 +740,10 @@ export class SketchRack {
           src.buffer = buf;
           src.loop = true;
           src.connect(gain);
-          const at = Math.max(ctx.currentTime + 0.01, this.t0);
-          const off = (((at - this.t0) % buf.duration) + buf.duration) % buf.duration;
-          src.start(at, off);
+          // on whole frames, as the song is played
+          const at = Math.ceil(Math.max(ctx.currentTime + 0.01, this.t0) * sr) / sr;
+          const off = Math.round(((((at - this.t0) % buf.duration) + buf.duration) % buf.duration) * sr) / sr;
+          src.start(at, Math.min(off, buf.duration - 0.001));
           this.voices.set(p.name, { key, src, gain });
         })
         .catch((e) => this.store.say(`${p.name}: ${(e as Error).message}`, 'error'));
