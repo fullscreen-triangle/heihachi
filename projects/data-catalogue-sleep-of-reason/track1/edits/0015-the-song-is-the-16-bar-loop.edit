@@ -1,0 +1,4 @@
+edit the song is the 16-bar loop
+-- Track 1 is, for now, the first drop's loop and nothing else: Play goes
+-- round bars 1-16. A render is still the whole song.
+loop = bars 1-16

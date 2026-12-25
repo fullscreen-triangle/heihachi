@@ -28,7 +28,8 @@ and a knock) and cut short so that it stays dry.
 `track1/edits/journal.json` lists the scripts in the order they ran, and `base.json` is the
 empty session they started from. Lines that begin with `-- undone:` were taken back and do
 not run. Scripts 0002 to 0009 are a first attempt with a pattern of its own; script 0012
-removes it, and 0013 and 0014 build the loop from the reference.
+removes it, and 0013 and 0014 build the loop from the reference. Script 0015 makes the
+loop what the studio plays: `loop = bars 1-16`, so Play goes round those bars.
 
 The scripts name their samples by absolute path, in the samples folder at the top of the
 heihachi repository. The samples come from sample packs and are not in the repository, and neither is the
